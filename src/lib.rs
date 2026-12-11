@@ -11,3 +11,4 @@ pub mod model;
 pub mod remove;
 pub mod scan;
 pub mod trashcan;
+pub mod treemap;

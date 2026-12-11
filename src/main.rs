@@ -1,7 +1,6 @@
 mod client;
 mod monitor;
 mod theme;
-mod treemap;
 mod ui;
 
 use client::Client;
