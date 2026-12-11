@@ -5,7 +5,7 @@
 
 use crate::client::{Client, Incoming};
 use crate::theme::{self, dim, ground, inert, ink, rule};
-use crate::treemap::{Rect, squarify};
+use freedom::treemap::{Rect, squarify};
 use freedom::index::{self, Saved};
 use freedom::model::{self, Entry, NodeInfo, ViewNode, Volume, bytes, count};
 use freedom::proto::{Event, JobProgress, RemoveMode, Reply, Request, ScanProgress, Summary};
