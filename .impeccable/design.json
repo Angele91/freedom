@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-11T00:00:00Z",
+  "title": "Design System: freedom",
+  "extensions": {
+    "colorMeta": {
+      "ink": { "role": "primary", "displayName": "Signal White", "canonical": "#fff", "tonalRamp": ["#fff", "#fff", "#fff", "#fff", "#fff", "#fff", "#fff", "#fff"] },
+      "ground": { "role": "neutral", "displayName": "Field Black", "canonical": "#000", "tonalRamp": ["#000", "#000", "#000", "#000", "#000", "#000", "#000", "#000"] },
+      "dim": { "role": "neutral", "displayName": "Dimmed Ink", "canonical": "rgba(255, 255, 255, 0.62)", "tonalRamp": ["rgba(255,255,255,0.62)"] },
+      "rule": { "role": "neutral", "displayName": "Hairline", "canonical": "rgba(255, 255, 255, 0.22)", "tonalRamp": ["rgba(255,255,255,0.22)"] }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "App name on the start screen only." },
+      "headline": { "displayName": "Headline", "purpose": "Live scan counters." },
+      "title": { "displayName": "Title", "purpose": "Scan target names." },
+      "body": { "displayName": "Body", "purpose": "Default for all interface text; tabular numerals, slashed zero." },
+      "label": { "displayName": "Label", "purpose": "Counter captions, row sub-labels, treemap tile labels." }
+    },
+    "shadows": [],
+    "motion": [
+      { "name": "field-tick", "value": "83ms stepped frames (~12 fps), no easing", "purpose": "Barcode field while scanning; frozen under prefers-reduced-motion." },
+      { "name": "completion-invert", "value": "filter: invert(1) for 70ms on body", "purpose": "One full-frame negative when a scan completes; skipped under prefers-reduced-motion." }
+    ],
+    "breakpoints": [
+      { "name": "detail-compact", "value": "1000px" },
+      { "name": "stacked", "value": "860px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Default action (move to trash, rescan). Inverts on hover.",
+      "html": "<button class=\"ds-btn\">move to trash</button>",
+      "css": ".ds-btn { font: 500 12px/1.5 \"JetBrains Mono Variable\", ui-monospace, monospace; background: #fff; color: #000; border: 1px solid #fff; border-radius: 0; padding: 5px 12px; cursor: pointer; white-space: nowrap; } .ds-btn:hover { background: #000; color: #fff; } .ds-btn:focus-visible { outline: 1px solid #fff; outline-offset: 2px; }"
+    },
+    {
+      "name": "Primary Wide Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Full-width primary in the side footer, with hatch caps at each end.",
+      "html": "<button class=\"ds-btn-wide\">move 3 to trash</button>",
+      "css": ".ds-btn-wide { position: relative; width: 100%; font: 500 12px/1.5 \"JetBrains Mono Variable\", ui-monospace, monospace; background: #fff; color: #000; border: 1px solid #fff; border-radius: 0; padding: 8px 32px; text-align: center; cursor: pointer; } .ds-btn-wide::before, .ds-btn-wide::after { content: \"\"; position: absolute; top: 5px; bottom: 5px; width: 14px; background: repeating-linear-gradient(90deg, currentColor 0 1px, transparent 1px 3px); } .ds-btn-wide::before { left: 8px; } .ds-btn-wide::after { right: 8px; } .ds-btn-wide:hover { background: #000; color: #fff; } .ds-btn-wide:focus-visible { outline: 1px solid #fff; outline-offset: 2px; }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Secondary action (open, reveal, cancel, new scan).",
+      "html": "<button class=\"ds-btn-ghost\">reveal in finder</button>",
+      "css": ".ds-btn-ghost { font: 500 12px/1.5 \"JetBrains Mono Variable\", ui-monospace, monospace; background: #000; color: #fff; border: 1px solid #fff; border-radius: 0; padding: 5px 12px; cursor: pointer; } .ds-btn-ghost:hover { background: #fff; color: #000; } .ds-btn-ghost:focus-visible { outline: 1px solid #fff; outline-offset: 2px; }"
+    },
+    {
+      "name": "Quiet Button",
+      "kind": "button",
+      "refersTo": "button-quiet",
+      "description": "Permanent delete entry point; hairline border, dim text, always separated from trash.",
+      "html": "<button class=\"ds-btn-quiet\">delete permanently</button>",
+      "css": ".ds-btn-quiet { font: 500 12px/1.5 \"JetBrains Mono Variable\", ui-monospace, monospace; background: #000; color: rgba(255,255,255,0.62); border: 1px solid rgba(255,255,255,0.22); border-radius: 0; padding: 8px 12px; cursor: pointer; } .ds-btn-quiet:hover { background: #fff; color: #000; } .ds-btn-quiet:focus-visible { outline: 1px solid #fff; outline-offset: 2px; }"
+    },
+    {
+      "name": "Tabs",
+      "kind": "nav",
+      "refersTo": "tab-active",
+      "description": "Two equal tabs; the active one inverts.",
+      "html": "<div class=\"ds-tabs\"><button class=\"ds-tab on\">reclaimable <b>140.3 gb</b></button><button class=\"ds-tab\">largest files</button></div>",
+      "css": ".ds-tabs { display: flex; height: 32px; background: #000; border-bottom: 1px solid rgba(255,255,255,0.22); font: 12px/1.5 \"JetBrains Mono Variable\", ui-monospace, monospace; } .ds-tab { flex: 1; display: flex; align-items: center; gap: 6px; padding: 0 12px; background: none; border: 0; border-right: 1px solid rgba(255,255,255,0.22); color: rgba(255,255,255,0.62); font: inherit; text-align: left; cursor: pointer; } .ds-tab:last-child { border-right: 0; } .ds-tab.on { background: #fff; color: #000; } .ds-tab b { font-weight: 600; } .ds-tab:focus-visible { outline: 1px solid #fff; outline-offset: 2px; }"
+    },
+    {
+      "name": "List Row",
+      "kind": "custom",
+      "refersTo": "list-row-selected",
+      "description": "Checkbox, left-truncated path with dim parent, kind sub-label, right-aligned size.",
+      "html": "<ul class=\"ds-list\"><li><span class=\"ds-chk\"></span><span class=\"ds-row\"><span class=\"ds-path\"><span class=\"ds-head\">code/engine/</span>target</span><span class=\"ds-kind\">rust target</span><span class=\"ds-size\">18.0 gb</span></span></li><li class=\"sel\"><span class=\"ds-chk on\"></span><span class=\"ds-row\"><span class=\"ds-path\"><span class=\"ds-head\">Library/</span>Caches</span><span class=\"ds-kind\">app cache</span><span class=\"ds-size\">22.0 gb</span></span></li></ul>",
+      "css": ".ds-list { list-style: none; margin: 0; padding: 0; background: #000; color: #fff; font: 12px/1.5 \"JetBrains Mono Variable\", ui-monospace, monospace; font-variant-numeric: tabular-nums; } .ds-list li { display: flex; align-items: center; gap: 10px; padding: 0 12px; border-bottom: 1px solid rgba(255,255,255,0.22); } .ds-list li:hover .ds-path { text-decoration: underline; text-underline-offset: 3px; } .ds-list li.sel { background: #fff; color: #000; } .ds-row { flex: 1; display: grid; grid-template-columns: 1fr auto; gap: 0 10px; padding: 6px 0; } .ds-head, .ds-kind { color: rgba(255,255,255,0.62); } .ds-list li.sel .ds-head, .ds-list li.sel .ds-kind { color: rgba(0,0,0,0.6); } .ds-kind { grid-row: 2; font-size: 11px; } .ds-size { grid-column: 2; grid-row: 1 / span 2; align-self: center; text-align: right; } .ds-chk { width: 12px; height: 12px; border: 1px solid currentColor; flex: none; } .ds-chk.on { background: currentColor; }"
+    },
+    {
+      "name": "Treemap Tiles",
+      "kind": "custom",
+      "description": "Signature: hatch pitch encodes size, solid white marks rebuildable, band shows a mixed folder's reclaimable share.",
+      "html": "<div class=\"ds-map\"><div class=\"ds-tile\" style=\"--pitch:3px\"><span class=\"ds-n\">Movies</span></div><div class=\"ds-tile\" style=\"--pitch:9px\"><span class=\"ds-n\">misc</span></div><div class=\"ds-tile rec\"><span class=\"ds-n\">Caches</span></div><div class=\"ds-tile band\" style=\"--pitch:5px;--r:40%\"><span class=\"ds-n\">code</span></div></div>",
+      "css": ".ds-map { display: grid; grid-template-columns: repeat(4, 110px); gap: 0; height: 120px; background: #000; font: 11px/14px \"JetBrains Mono Variable\", ui-monospace, monospace; } .ds-tile { position: relative; border: 1px solid #fff; color: #fff; background: repeating-linear-gradient(90deg, #fff 0 1px, transparent 1px var(--pitch)); } .ds-tile.rec { background: #fff; color: #000; } .ds-tile.band { background: linear-gradient(to top, #fff var(--r), transparent var(--r)), repeating-linear-gradient(90deg, #fff 0 1px, transparent 1px var(--pitch)); } .ds-n { position: absolute; left: 4px; top: 2px; padding: 0 3px; background: #000; } .ds-tile.rec .ds-n { background: #fff; color: #000; } .ds-tile:hover { outline: 1px solid #fff; outline-offset: 1px; z-index: 2; }"
+    },
+    {
+      "name": "Usage Meter",
+      "kind": "custom",
+      "description": "Volume fill as 1px bars on a 3px pitch, baseline plus capacity end tick.",
+      "html": "<div class=\"ds-usage\" style=\"--u:87%\"></div>",
+      "css": ".ds-usage { position: relative; width: 320px; height: 7px; border-bottom: 1px solid #fff; background: #000 repeating-linear-gradient(90deg, #fff 0 1px, transparent 1px 3px) 0 0 / var(--u) 100% no-repeat; } .ds-usage::after { content: \"\"; position: absolute; right: 0; bottom: 0; width: 1px; height: 7px; background: #fff; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Data Field",
+    "overview": "Disk usage is rendered as a field of hairline vertical bars on pure black, in the datamatics register: the screen is an instrument readout, not a dashboard. Size is never a color; it is bar density. A file that a tool can rebuild is not tinted; it turns solid white. The whole app speaks in one monospace voice, lower-case, with tabular numerals and slashed zeros, at a dense 12px base.\n\nDepth, emphasis and state are all made of the same two values. Selection inverts (white ground, black text). De-focus lowers opacity rather than introducing a grey fill. Structure is drawn with 1px lines: full white for frame edges, translucent white for interior dividers. Motion is stepped, never eased: the scanning field ticks at about 12 fps, and a completed scan flashes the whole frame negative for one 70ms beat. Both are disabled under reduced motion.",
+    "keyCharacteristics": [
+      "Two values only: #000 ground, #fff ink; everything in between is alpha on white.",
+      "One face: JetBrains Mono, lower-case copy, tabular numerals, slashed zero.",
+      "Size encoded as hatch pitch (2px dense to 11px sparse); reclaimable encoded as solid white.",
+      "Inversion is the universal state change: hover, selection, active tab, primary button.",
+      "1px hairlines everywhere, square corners everywhere."
+    ],
+    "rules": [
+      { "name": "The Two-Value Rule", "body": "Only #000 and #fff are fills. Any intermediate tone is white at reduced alpha on black (text, lines) or opacity on a whole element (de-focus, at 0.38). Never introduce a grey or a hue.", "section": "colors" },
+      { "name": "The Solid-Means-Rebuildable Rule", "body": "A solid white block in a data view means \"a tool can regenerate this.\" Do not use solid white fill as decoration inside data displays; outside them it means selection or the primary action.", "section": "colors" },
+      { "name": "The Tabular Rule", "body": "Numerals are always tabular with slashed zero (`font-variant-numeric: tabular-nums; font-feature-settings: \"zero\" 1`), and sizes are right-aligned in columns.", "section": "typography" },
+      { "name": "The Lower-Case Rule", "body": "All interface copy is lower-case, including the product name and button labels. Never uppercase, never title case.", "section": "typography" },
+      { "name": "The Inversion-Is-Depth Rule", "body": "To raise something, invert it; to lower something, reduce its opacity. Never add a shadow, blur or tint.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do encode magnitude as bar pitch or density, never as color or tint.",
+      "Do invert (white ground, black text) for hover, selection, active and primary states.",
+      "Do use the `dim` alpha for secondary text and `rule` alpha for interior lines; reserve solid white lines for frame edges.",
+      "Do keep permanent delete visually quieter and physically separated from move to trash, and require a confirm step.",
+      "Do step animation in frames and disable it, plus the completion inversion, under `prefers-reduced-motion`.",
+      "Do truncate paths from the left so the final segment stays visible."
+    ],
+    "donts": [
+      "Don't introduce any hue, grey fill, gradient fade, or shadow.",
+      "Don't round corners or use borders thicker than 1px (exceptions: the 2px treemap selection outline and the danger button's 1px black + 1px white ring, drawn as a spread-only box-shadow, which is a hairline, not a shadow).",
+      "Don't add a second typeface or uppercase copy.",
+      "Don't use solid white fill inside a data view for anything other than \"rebuildable\" or selection."
+    ]
+  }
+}
