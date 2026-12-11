@@ -12,7 +12,7 @@ use freedom::proto::{Event, JobProgress, RemoveMode, Reply, Request, ScanProgres
 use gpui::{
     Anchor, AnyElement, App, Bounds, ClickEvent, Context, Div, FocusHandle, FontWeight, MouseButton, MouseDownEvent,
     MouseMoveEvent, PathBuilder, PathPromptOptions, Pixels, Point, Rgba, SharedString, Stateful, TextRun, Window,
-    actions, anchored, canvas, deferred, div, fill, font, point, prelude::*, px, size,
+    UniformListScrollHandle, actions, anchored, canvas, deferred, div, fill, font, point, prelude::*, px, size, uniform_list,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime};
 actions!(freedom, [Back, Quit, NavBack, NavForward, TrashSelected, DeleteSelected]);
 
 /// Animation tick for loading indicators.
-const FRAME: Duration = Duration::from_millis(60);
+const FRAME: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
@@ -113,6 +113,9 @@ pub struct FreedomApp {
     nav_back: Vec<PathBuf>,
     nav_fwd: Vec<PathBuf>,
     menu: Option<(Point<Pixels>, PathBuf)>,
+    /// The side list's rows, rebuilt each render; only visible ones are drawn.
+    flat: Rc<Vec<FlatRow>>,
+    list_scroll: UniformListScrollHandle,
 }
 
 impl FreedomApp {
@@ -127,7 +130,7 @@ impl FreedomApp {
                 cx.background_executor().timer(FRAME).await;
                 n += 1;
                 let alive = this.update(cx, |this, cx| {
-                    if this.loading.any() || this.job.is_some() || this.refreshing || this.opening.is_some() {
+                    if this.loading.any() || this.opening.is_some() {
                         cx.notify();
                     }
                     if !this.full_disk_access && n % 33 == 0 {
@@ -187,6 +190,8 @@ impl FreedomApp {
             nav_back: Vec::new(),
             nav_fwd: Vec::new(),
             menu: None,
+            flat: Rc::new(Vec::new()),
+            list_scroll: UniformListScrollHandle::new(),
         };
         app.request(Request::Hello, cx, |this, r, _| {
             this.loading.boot = false;
@@ -712,6 +717,15 @@ fn loader(since: Instant) -> impl IntoElement {
 
 impl Render for FreedomApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t0 = Instant::now();
+        let el = self.render_root(cx);
+        log::debug!(target: "freedom::perf", "render {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
+        el
+    }
+}
+
+impl FreedomApp {
+    fn render_root(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // One layout for everything: disks on the left, the map in the
         // middle (live while scanning, interactive once done), lists right.
         let right: Option<AnyElement> = match self.phase {
@@ -1160,9 +1174,6 @@ impl FreedomApp {
         if let Some(st) = index_state {
             bar = bar.child(hsep()).child(div().text_color(dim()).child(st));
         }
-        if self.refreshing {
-            bar = bar.child(div().w(px(80.)).child(loader(self.spin)));
-        }
         let root = s.root;
         bar.child(div().flex_1()).child(self.btn("rescan", "rescan", true, !busy, cx).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_with(root.clone(), true, cx))))
     }
@@ -1425,10 +1436,9 @@ impl FreedomApp {
                 cx.notify();
             })));
 
-        let entries = if tab == Tab::Reclaim { self.rec.clone() } else { self.files.clone() };
+        let entries = if tab == Tab::Reclaim { &self.rec } else { &self.files };
         let with_check = tab == Tab::Reclaim;
-        let busy = self.job.is_some();
-        let mut list = div().id("list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().when(self.loading.lists, |d| d.opacity(0.5));
+        let mut body = div().flex_1().min_h_0().flex().flex_col().when(self.loading.lists, |d| d.opacity(0.5));
 
         if entries.is_empty() {
             let msg = if self.loading.lists {
@@ -1438,10 +1448,11 @@ impl FreedomApp {
             } else {
                 "no files here."
             };
-            list = list.child(div().p(px(12.)).text_color(dim()).child(msg));
+            body = body.child(div().p(px(12.)).text_color(dim()).child(msg));
         } else {
             let all = with_check && entries.iter().all(|e| self.checked.contains(&e.path));
             let noun = if with_check { "folders tools can rebuild" } else { "largest files" };
+            let n_entries = entries.len();
             let lit_toggle = self.hovered.as_deref() == Some("group-toggle");
             let toggle = div()
                 .id("group-toggle")
@@ -1458,7 +1469,7 @@ impl FreedomApp {
                     this.grouped = !this.grouped;
                     cx.notify();
                 }));
-            let mut head = div().flex().gap(px(10.)).items_center().px(px(12.)).py(px(8.)).border_b_1().border_color(rule()).text_color(dim());
+            let mut head = div().flex_none().flex().gap(px(10.)).items_center().px(px(12.)).py(px(8.)).border_b_1().border_color(rule()).text_color(dim());
             if with_check {
                 head = head.child(checkbox("chk-all", all).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     if this.rec.iter().all(|e| this.checked.contains(&e.path)) {
@@ -1469,48 +1480,31 @@ impl FreedomApp {
                     cx.notify();
                 })));
             }
-            list = list.child(head.child(format!("{} {noun}", entries.len())).child(toggle));
-
-            if self.grouped {
-                // Nest every row under its parent folders, recursively up to
-                // the current folder. Top-level folders follow the map's
-                // order, so each one is a frame of the map.
-                let mut root = LNode { path: self.cur.clone(), ..Default::default() };
-                for e in entries {
-                    let Ok(rel) = e.path.strip_prefix(&self.cur) else { continue };
-                    let comps: Vec<_> = rel.components().collect();
-                    let mut node = &mut root;
-                    let mut at = self.cur.clone();
-                    for c in &comps[..comps.len().saturating_sub(1)] {
-                        at = at.join(c);
-                        let i = match node.dirs.iter().position(|d| d.path == at) {
-                            Some(i) => i,
-                            None => {
-                                node.dirs.push(LNode { path: at.clone(), name: c.as_os_str().to_string_lossy().to_string(), ..Default::default() });
-                                node.dirs.len() - 1
+            self.flat = Rc::new(self.flatten_list());
+            let rows = self.flat.len();
+            // Only the rows on screen are built and laid out.
+            let list = uniform_list(
+                "list",
+                rows,
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    let flat = this.flat.clone();
+                    let hover = this.hover.as_ref().map(|h| h.path.clone());
+                    let busy = this.job.is_some();
+                    range
+                        .filter_map(|i| flat.get(i))
+                        .map(|row| match row {
+                            FlatRow::Group { path, name, count, total, depth, paths } => {
+                                this.folder_header(path, name, *count, *total, *depth, paths, with_check, hover.as_ref(), cx).into_any_element()
                             }
-                        };
-                        node = &mut node.dirs[i];
-                    }
-                    node.items.push(e);
-                }
-                root.finish();
-                let order: Vec<PathBuf> = self.view.as_ref().map(|v| v.children.iter().filter(|c| !c.other).map(|c| c.path.clone()).collect()).unwrap_or_default();
-                let cur = self.cur.clone();
-                root.dirs.sort_by_key(|d| {
-                    let top = d.path.strip_prefix(&cur).ok().and_then(|r| r.components().next()).map(|c| cur.join(c));
-                    (top.and_then(|t| order.iter().position(|o| *o == t)).unwrap_or(usize::MAX), std::cmp::Reverse(d.total))
-                });
-                let ctx = TreeCtx { with_check, busy, hover: self.hover.as_ref().map(|h| h.path.clone()) };
-                for el in self.render_lnode(&root, 0, &ctx, cx) {
-                    list = list.child(el);
-                }
-            } else {
-                let base = self.cur.clone();
-                for e in entries {
-                    list = list.child(self.list_row(&e, &base, 0, with_check, busy, cx).into_any_element());
-                }
-            }
+                            FlatRow::Item { entry, base, depth } => this.list_row(entry, base, *depth, with_check, busy, cx).into_any_element(),
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.list_scroll)
+            .flex_1()
+            .min_h_0();
+            body = body.child(head.child(format!("{n_entries} {noun}")).child(toggle)).child(list);
         }
 
         div()
@@ -1523,13 +1517,52 @@ impl FreedomApp {
             .border_color(ink())
             .child(tabs)
             .child(if self.loading.lists { loader(self.spin).into_any_element() } else { div().h(px(3.)).flex_none().into_any_element() })
-            .child(list)
+            .child(body)
             .child(self.render_sidefoot(cx))
     }
 
-    /// One folder of the nested list: its rows and subfolders, interleaved
-    /// largest first.
-    fn render_lnode(&self, node: &LNode, depth: usize, c: &TreeCtx, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The side list as flat rows: nested folders (mirroring the map) or
+    /// a plain list, depending on the toggle.
+    fn flatten_list(&self) -> Vec<FlatRow> {
+        let entries = if self.tab == Tab::Reclaim { &self.rec } else { &self.files };
+        if !self.grouped {
+            return entries.iter().map(|e| FlatRow::Item { entry: e.clone(), base: self.cur.clone(), depth: 0 }).collect();
+        }
+        // Nest every row under its parent folders, recursively up to the
+        // current folder. Top-level folders follow the map's order, so each
+        // one is a frame of the map.
+        let mut root = LNode { path: self.cur.clone(), ..Default::default() };
+        for e in entries {
+            let Ok(rel) = e.path.strip_prefix(&self.cur) else { continue };
+            let comps: Vec<_> = rel.components().collect();
+            let mut node = &mut root;
+            let mut at = self.cur.clone();
+            for c in &comps[..comps.len().saturating_sub(1)] {
+                at = at.join(c);
+                let i = match node.dirs.iter().position(|d| d.path == at) {
+                    Some(i) => i,
+                    None => {
+                        node.dirs.push(LNode { path: at.clone(), name: c.as_os_str().to_string_lossy().to_string(), ..Default::default() });
+                        node.dirs.len() - 1
+                    }
+                };
+                node = &mut node.dirs[i];
+            }
+            node.items.push(e.clone());
+        }
+        root.finish();
+        let order: Vec<PathBuf> = self.view.as_ref().map(|v| v.children.iter().filter(|c| !c.other).map(|c| c.path.clone()).collect()).unwrap_or_default();
+        let cur = self.cur.clone();
+        root.dirs.sort_by_key(|d| {
+            let top = d.path.strip_prefix(&cur).ok().and_then(|r| r.components().next()).map(|c| cur.join(c));
+            (top.and_then(|t| order.iter().position(|o| *o == t)).unwrap_or(usize::MAX), std::cmp::Reverse(d.total))
+        });
+        let mut out = Vec::new();
+        self.flatten_node(&root, 0, &mut out);
+        out
+    }
+
+    fn flatten_node(&self, node: &LNode, depth: usize, out: &mut Vec<FlatRow>) {
         enum Item<'a> {
             Dir(&'a LNode),
             Row(&'a Entry),
@@ -1542,39 +1575,48 @@ impl FreedomApp {
             // Top level keeps the map's order for folders; loose rows last.
             items.sort_by_key(|(_, it)| matches!(it, Item::Row(_)));
         }
-        let mut out = Vec::new();
         for (_, it) in items {
             match it {
-                Item::Row(e) => out.push(self.list_row(e, &node.path, depth, c.with_check, c.busy, cx).into_any_element()),
+                Item::Row(e) => out.push(FlatRow::Item { entry: e.clone(), base: node.path.clone(), depth }),
                 Item::Dir(d) => {
-                    out.push(self.folder_header(d, depth, c, cx).into_any_element());
+                    out.push(FlatRow::Group { path: d.path.clone(), name: d.name.clone(), count: d.count, total: d.total, depth, paths: Rc::new(d.all_paths()) });
                     if !self.collapsed.contains(&d.path) {
-                        out.extend(self.render_lnode(d, depth + 1, c, cx));
+                        self.flatten_node(d, depth + 1, out);
                     }
                 }
             }
         }
-        out
     }
 
-    fn folder_header(&self, d: &LNode, depth: usize, c: &TreeCtx, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let gp = d.path.clone();
+    #[allow(clippy::too_many_arguments)]
+    fn folder_header(
+        &self,
+        path: &Path,
+        name: &str,
+        count: usize,
+        total: u64,
+        depth: usize,
+        paths: &Rc<Vec<PathBuf>>,
+        with_check: bool,
+        hover: Option<&PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let gp = path.to_path_buf();
         let open = !self.collapsed.contains(&gp);
-        let lit = self.list_hover.as_ref() == Some(&gp) || self.sel.as_ref() == Some(&gp) || c.hover.as_ref().is_some_and(|h| h.starts_with(&gp));
-        let paths = d.all_paths();
-        let all_on = c.with_check && paths.iter().all(|p| self.checked.contains(p));
+        let lit = self.list_hover.as_ref() == Some(&gp) || self.sel.as_ref() == Some(&gp) || hover.is_some_and(|h| h.starts_with(&gp));
+        let all_on = with_check && paths.iter().all(|p| self.checked.contains(p));
         let (fg, bg) = if lit { (ground(), ink()) } else { (ink(), ground()) };
         let key = gp.display().to_string();
-        let (hv, rc, fold, sel_p, chk_paths) = (gp.clone(), gp.clone(), gp.clone(), gp.clone(), paths);
+        let (hv, rc, fold, sel_p, chk_paths) = (gp.clone(), gp.clone(), gp.clone(), gp.clone(), paths.clone());
         let mut head = div()
             .id(SharedString::from(format!("grp-{key}")))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| this.open_menu(rc.clone(), e.position, cx)))
+            .h(px(ROW_H))
             .flex()
             .items_center()
             .gap(px(10.))
             .pl(px(12. + depth as f32 * 14.))
             .pr(px(12.))
-            .py(px(5.))
             .border_b_1()
             .border_color(if depth == 0 { ink() } else { rule() })
             .bg(bg)
@@ -1587,11 +1629,11 @@ impl FreedomApp {
                 }
                 cx.notify();
             }));
-        if c.with_check {
+        if with_check {
             head = head.child(checkbox(format!("chk-grp-{key}"), all_on).when(lit, |x| x.border_color(ground())).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if this.job.is_none() {
                     if chk_paths.iter().all(|p| this.checked.contains(p)) {
-                        for p in &chk_paths {
+                        for p in chk_paths.iter() {
                             this.checked.remove(p);
                         }
                     } else {
@@ -1624,8 +1666,8 @@ impl FreedomApp {
                 .flex()
                 .gap_2()
                 .cursor_pointer()
-                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().font_weight(weight).child(format!("{}/", d.name)))
-                .child(div().flex_none().opacity(0.62).child(format!("{}", d.count)))
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().font_weight(weight).child(format!("{name}/")))
+                .child(div().flex_none().opacity(0.62).child(format!("{count}")))
                 .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                     if e.click_count() >= 2 {
                         this.go(sel_p.clone(), cx);
@@ -1635,7 +1677,7 @@ impl FreedomApp {
                     cx.notify();
                 })),
         )
-        .child(div().flex_none().font_weight(weight).child(bytes(d.total)))
+        .child(div().flex_none().font_weight(weight).child(bytes(total)))
     }
 
     fn list_row(&self, e: &Entry, base: &Path, depth: usize, with_check: bool, busy: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1652,6 +1694,7 @@ impl FreedomApp {
         let mut row = div()
             .id(SharedString::from(format!("li-{key}")))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| this.open_menu(rc.clone(), e.position, cx)))
+            .h(px(ROW_H))
             .flex()
             .items_center()
             .gap(px(10.))
@@ -1686,7 +1729,7 @@ impl FreedomApp {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .py(px(6.))
+                .h_full()
                 .cursor_pointer()
                 .child(
                     div()
@@ -1694,6 +1737,7 @@ impl FreedomApp {
                         .min_w_0()
                         .flex()
                         .flex_col()
+                        .justify_center()
                         .child(
                             div()
                                 .flex()
@@ -1703,7 +1747,7 @@ impl FreedomApp {
                                 .child(div().min_w_0().overflow_hidden().text_ellipsis_start().opacity(0.62).child(head))
                                 .child(div().flex_none().child(last)),
                         )
-                        .when(!sub.is_empty(), |d| d.child(div().text_size(px(11.)).opacity(0.62).child(sub))),
+                        .when(!sub.is_empty(), |d| d.child(div().text_size(px(11.)).line_height(px(14.)).opacity(0.62).child(sub))),
                 )
                 .child(div().flex_none().child(bytes(e.size)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -2065,12 +2109,14 @@ impl LNode {
     }
 }
 
-struct TreeCtx {
-    with_check: bool,
-    busy: bool,
-    /// Path of the map tile under the mouse.
-    hover: Option<PathBuf>,
+/// One row of the virtualized side list.
+enum FlatRow {
+    Group { path: PathBuf, name: String, count: usize, total: u64, depth: usize, paths: Rc<Vec<PathBuf>> },
+    Item { entry: Entry, base: PathBuf, depth: usize },
 }
+
+/// Every list row has the same height, so the list can be virtualized.
+const ROW_H: f32 = 40.0;
 
 // ---------- icons ----------
 
