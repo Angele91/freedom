@@ -1,0 +1,36 @@
+[package]
+name = "freedom"
+version = "0.2.0"
+description = "Disk space analyzer that finds what fills the disk and what tools can rebuild"
+edition = "2024"
+license = "MIT"
+
+[lib]
+name = "freedom"
+path = "src/lib.rs"
+
+[[bin]]
+name = "freedom"
+path = "src/main.rs"
+
+[dependencies]
+gpui = "0.3.0"
+# runtime_shaders: shaders compile at startup, so building needs no Xcode Metal
+# toolchain. font-kit: required on macOS, or no text renders at all.
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "font-kit"] }
+rayon = "1.12"
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+sysinfo = "0.40"
+trash = "5.4"
+env_logger = "0.11.13"
+notify = "9"
+log = "0.4.35"
+futures = "0.3"
+serde_json = "1.0.157"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true

@@ -148,10 +148,10 @@ A strict monochrome: black ground, white ink, and two alpha steps of white for s
 A fixed full-window desktop grid with no page scroll (`html, body { overflow: hidden }`); only lists scroll.
 
 - **Results view:** 36px status line across the top; below it a flexible map column and a side column of `minmax(320px, 30%)`. The map column stacks a 32px breadcrumb bar, the treemap (12px/16px inset), and a detail footer (min 64px). The side column stacks 32px tabs, a list header, the scrolling list, and an action footer.
-- **Start view:** two columns, `minmax(420px, 0.9fr)` intro and 1.1fr idle barcode field; intro padding 56px 48px 40px, targets pushed to the bottom with `margin-top: auto`.
+- **Start view:** one centered column, max 640px wide, padding 56px 48px 40px, targets pushed to the bottom with `margin-top: auto`. No decorative field.
 - **Scanning view:** barcode field fills the top; a readout below with five equal counter columns separated by hairlines (28px 40px 32px padding).
 - **Rhythm:** 4 / 8 / 12 / 16px for gaps and gutters, 48px for major separations on the start screen. Rows are tight (6px vertical padding).
-- **Below 860px:** start collapses to one column and hides the idle field; results stack with the side column as a 300px bottom panel; counters go to three columns; hints hide (also below 1000px in the detail bar).
+- **Below 860px:** results stack with the side column as a 300px bottom panel; counters go to three columns; hints hide (also below 1000px in the detail bar).
 
 ## Elevation & Depth
 
@@ -189,7 +189,7 @@ A single-line 36px header of facts separated by 1px x 14px hairline ticks, with 
 Two-level squarified treemap. Top-level tiles have a white 1px frame and an 18px header (name left, dim size right). Leaves are filled with 1px vertical bars whose pitch runs from 2px (largest) to 11px (smallest), scaled by square root of size. Reclaimable leaves are solid white with black text. A folder that contains some reclaimable content shows a solid white band rising from its base in proportion. Aggregated remainder tiles use a horizontal hatch and are inert. Labels sit on black (or white) chips so they stay legible over hatch.
 
 ### Barcode Field (signature)
-Canvas field of 1px vertical bars on black: each band's density follows a data sample, with a dotted sine trace through it. Ticks at ~12 fps while active, frozen still under reduced motion. Used as the idle start-screen panel and the live scan display.
+Canvas field of 1px vertical bars on black: each band's density follows a data sample, with a dotted sine trace through it. Ticks at ~12 fps while active, frozen still under reduced motion. Used only as the live scan display; it never appears as decoration.
 
 ### Usage Meter
 A 7px strip of 1px bars on a 3px pitch filling to the used percentage, with a 1px baseline and an end tick marking capacity.
