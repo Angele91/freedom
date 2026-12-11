@@ -1,6 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-<!-- Freedom app icon: hairline bar field, white on black. Authored by hand (SVG), no generation prompt. -->
-<rect x="64" y="64" width="896" height="896" rx="200" fill="#000"/>
-<rect x="64.5" y="64.5" width="895" height="895" rx="200" fill="none" stroke="#333" stroke-width="1"/>
-<rect x="232" y="312" width="20" height="480" fill="#fff"/><rect x="264" y="232" width="20" height="560" fill="#fff"/><rect x="300" y="552" width="4" height="240" fill="#fff"/><rect x="310" y="232" width="4" height="560" fill="#fff"/><rect x="326" y="232" width="12" height="560" fill="#fff"/><rect x="354" y="232" width="20" height="560" fill="#fff"/><rect x="382" y="552" width="4" height="240" fill="#fff"/><rect x="394" y="312" width="12" height="480" fill="#fff"/><rect x="414" y="232" width="12" height="560" fill="#fff"/><rect x="432" y="472" width="4" height="320" fill="#fff"/><rect x="452" y="232" width="4" height="560" fill="#fff"/><rect x="462" y="232" width="4" height="560" fill="#fff"/><rect x="474" y="232" width="4" height="560" fill="#fff"/><rect x="490" y="232" width="8" height="560" fill="#fff"/><rect x="506" y="552" width="4" height="240" fill="#fff"/><rect x="518" y="312" width="12" height="480" fill="#fff"/><rect x="536" y="392" width="8" height="400" fill="#fff"/><rect x="552" y="312" width="4" height="480" fill="#fff"/><rect x="562" y="312" width="8" height="480" fill="#fff"/><rect x="576" y="552" width="20" height="240" fill="#fff"/><rect x="608" y="312" width="4" height="480" fill="#fff"/><rect x="624" y="392" width="8" height="400" fill="#fff"/><rect x="644" y="392" width="4" height="400" fill="#fff"/><rect x="664" y="232" width="4" height="560" fill="#fff"/><rect x="680" y="552" width="4" height="240" fill="#fff"/><rect x="696" y="232" width="12" height="560" fill="#fff"/><rect x="724" y="392" width="8" height="400" fill="#fff"/><rect x="738" y="232" width="12" height="560" fill="#fff"/><rect x="758" y="232" width="20" height="560" fill="#fff"/><rect x="784" y="392" width="4" height="400" fill="#fff"/>
+<!-- Freedom app icon. Hand-authored SVG (no generation prompt). -->
+<rect x="100" y="100" width="824" height="824" rx="185" fill="#000"/>
+<rect x="101" y="101" width="822" height="822" rx="184" fill="none" stroke="#2a2a2a" stroke-width="2"/>
+<rect x="212" y="212" width="330" height="600" fill="#fff"/>
+<rect x="556.0" y="212.0" width="256.0" height="4" fill="#fff"/><rect x="556.0" y="488.0" width="256.0" height="4" fill="#fff"/><rect x="556.0" y="212.0" width="4" height="280.0" fill="#fff"/><rect x="808.0" y="212.0" width="4" height="280.0" fill="#fff"/>
+<rect x="571.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="585.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="599.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="613.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="627.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="641.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="655.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="669.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="683.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="697.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="711.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="725.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="739.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="753.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="767.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="781.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="795.0" y="220" width="4" height="264" fill="#fff"/>
+<rect x="556.0" y="506.0" width="150.0" height="4" fill="#fff"/><rect x="556.0" y="808.0" width="150.0" height="4" fill="#fff"/><rect x="556.0" y="506.0" width="4" height="306.0" fill="#fff"/><rect x="702.0" y="506.0" width="4" height="306.0" fill="#fff"/>
+<rect x="575.0" y="514" width="4" height="290" fill="#fff"/>
+<rect x="597.0" y="514" width="4" height="290" fill="#fff"/>
+<rect x="619.0" y="514" width="4" height="290" fill="#fff"/>
+<rect x="641.0" y="514" width="4" height="290" fill="#fff"/>
+<rect x="663.0" y="514" width="4" height="290" fill="#fff"/>
+<rect x="685.0" y="514" width="4" height="290" fill="#fff"/>
+<rect x="720" y="506" width="92" height="180" fill="#fff"/>
+<rect x="720.0" y="700.0" width="92.0" height="4" fill="#fff"/><rect x="720.0" y="808.0" width="92.0" height="4" fill="#fff"/><rect x="720.0" y="700.0" width="4" height="112.0" fill="#fff"/><rect x="808.0" y="700.0" width="4" height="112.0" fill="#fff"/>
+<rect x="743.0" y="708" width="4" height="96" fill="#fff"/>
+<rect x="773.0" y="708" width="4" height="96" fill="#fff"/>
 </svg>

@@ -1558,11 +1558,11 @@ impl FreedomApp {
             (top.and_then(|t| order.iter().position(|o| *o == t)).unwrap_or(usize::MAX), std::cmp::Reverse(d.total))
         });
         let mut out = Vec::new();
-        self.flatten_node(&root, 0, &mut out);
+        self.flatten_node(&root, 0, &order, &mut out);
         out
     }
 
-    fn flatten_node(&self, node: &LNode, depth: usize, out: &mut Vec<FlatRow>) {
+    fn flatten_node(&self, node: &LNode, depth: usize, order: &[PathBuf], out: &mut Vec<FlatRow>) {
         enum Item<'a> {
             Dir(&'a LNode),
             Row(&'a Entry),
@@ -1572,8 +1572,17 @@ impl FreedomApp {
         if depth > 0 {
             items.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
         } else {
-            // Top level keeps the map's order for folders; loose rows last.
-            items.sort_by_key(|(_, it)| matches!(it, Item::Row(_)));
+            // Top level follows the map: each folder or row sits where its
+            // block sits on the map.
+            let cur = &self.cur;
+            items.sort_by_key(|(s, it)| {
+                let p = match it {
+                    Item::Dir(d) => &d.path,
+                    Item::Row(e) => &e.path,
+                };
+                let top = p.strip_prefix(cur).ok().and_then(|r| r.components().next()).map(|c| cur.join(c));
+                (top.and_then(|t| order.iter().position(|o| *o == t)).unwrap_or(usize::MAX), std::cmp::Reverse(*s))
+            });
         }
         for (_, it) in items {
             match it {
@@ -1581,7 +1590,7 @@ impl FreedomApp {
                 Item::Dir(d) => {
                     out.push(FlatRow::Group { path: d.path.clone(), name: d.name.clone(), count: d.count, total: d.total, depth, paths: Rc::new(d.all_paths()) });
                     if !self.collapsed.contains(&d.path) {
-                        self.flatten_node(d, depth + 1, out);
+                        self.flatten_node(d, depth + 1, order, out);
                     }
                 }
             }
@@ -1611,6 +1620,7 @@ impl FreedomApp {
         let mut head = div()
             .id(SharedString::from(format!("grp-{key}")))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| this.open_menu(rc.clone(), e.position, cx)))
+            .w_full()
             .h(px(ROW_H))
             .flex()
             .items_center()
@@ -1694,6 +1704,7 @@ impl FreedomApp {
         let mut row = div()
             .id(SharedString::from(format!("li-{key}")))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| this.open_menu(rc.clone(), e.position, cx)))
+            .w_full()
             .h(px(ROW_H))
             .flex()
             .items_center()
