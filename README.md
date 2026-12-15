@@ -50,6 +50,8 @@ scripts/bundle-macos.sh        # builds target/release/Freedom.app
 
 On macOS, grant **Full Disk Access** (System Settings › Privacy & Security) once, so the app can read folders other apps protect. The app shows a button that opens the right settings pane.
 
+The menu bar icon shows and hides the window. Right-click it and check **Start at login** to add Freedom to launchd (`~/Library/LaunchAgents/dev.freedom.app.plist`): from the next login it starts in the menu bar, without a window. Uncheck it to remove the file.
+
 ## Keys
 
 | key | action |
