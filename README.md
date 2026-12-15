@@ -40,7 +40,7 @@ cargo run --release --bin freedom-tui            # pick a disk
 cargo run --release --bin freedom-tui -- ~/code  # open a folder right away
 ```
 
-Keys in the terminal: `tab` switches pane, arrows (or `hjkl`) move, `enter` opens, `esc` goes up, `[` `]` back and forward, `space` checks a row, `x` moves to the trash, `D` deletes permanently (asks first), `g` toggles grouping, `f` switches between reclaimable and largest files, `/` types a folder, `E` empties the trash, `?` lists every key. The mouse works too: click, double-click, scroll.
+Keys in the terminal: `tab` switches pane, arrows (or `hjkl`) move, `enter` opens, `esc` goes up, `[` `]` back and forward, `space` checks a row, `x` moves to the trash, `D` deletes permanently (asks first), `g` toggles grouping, `f` switches between reclaimable and largest files, `/` types a folder, `E` empties the trash, `?` lists every key. The mouse works too: click, double-click, scroll. Under 118 columns the map shares the screen with one side pane; `tab` brings up the other.
 
 macOS app bundle:
 

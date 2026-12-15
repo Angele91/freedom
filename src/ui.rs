@@ -15,7 +15,7 @@ use gpui::{
     UniformListScrollHandle, actions, anchored, canvas, deferred, div, fill, font, point, prelude::*, px, size, uniform_list,
 };
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -116,6 +116,8 @@ pub struct FreedomApp {
     /// The side list's rows, rebuilt each render; only visible ones are drawn.
     flat: Rc<Vec<FlatRow>>,
     list_scroll: UniformListScrollHandle,
+    /// Number of the newest request per part of the screen.
+    latest: HashMap<&'static str, u64>,
 }
 
 impl FreedomApp {
@@ -192,6 +194,7 @@ impl FreedomApp {
             menu: None,
             flat: Rc::new(Vec::new()),
             list_scroll: UniformListScrollHandle::new(),
+            latest: HashMap::new(),
         };
         app.request(Request::Hello, cx, |this, r, _| {
             this.loading.boot = false;
@@ -219,9 +222,22 @@ impl FreedomApp {
         .detach();
     }
 
+    /// Like `request`, but only the newest reply for `part` counts: the
+    /// engine answers in any order, and an older one would show old data.
+    fn request_latest(&mut self, part: &'static str, req: Request, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static) {
+        let n = self.latest.entry(part).or_default();
+        *n += 1;
+        let n = *n;
+        self.request(req, cx, move |this, r, cx| {
+            if this.latest.get(part) == Some(&n) {
+                f(this, r, cx);
+            }
+        });
+    }
+
     fn load_trash(&mut self, cx: &mut Context<Self>) {
         self.loading.trash = true;
-        self.request(Request::Trash, cx, |this, r, _| {
+        self.request_latest("trash", Request::Trash, cx, |this, r, _| {
             this.loading.trash = false;
             if let Reply::Trash(t) = r {
                 this.trash = t;
@@ -285,10 +301,15 @@ impl FreedomApp {
             }
             Event::Refreshing(on) => self.refreshing = on,
             Event::Watching(on) => self.watching = on,
-            Event::TreeChanged { updated, items } => {
+            Event::TreeChanged { updated, size, items } => {
                 self.updated = Some(updated);
                 if let Some(s) = self.summary.as_mut() {
+                    s.size = size;
                     s.items = items;
+                    // The left pane shows the open root's size too.
+                    if let Some(i) = self.indexes.iter_mut().find(|i| i.root == s.root) {
+                        (i.saved_at, i.size, i.items) = (updated, size, items);
+                    }
                 }
                 if self.phase == Phase::Ready {
                     self.load_panel(cx);
@@ -327,13 +348,13 @@ impl FreedomApp {
 
     fn load_volume(&mut self, cx: &mut Context<Self>) {
         if let Some(root) = self.root().map(Path::to_path_buf) {
-            self.request(Request::VolumeFor(root), cx, |this, r, _| {
+            self.request_latest("volume", Request::VolumeFor(root), cx, |this, r, _| {
                 if let Reply::Volume(v) = r {
                     this.volume = v;
                 }
             });
         }
-        self.request(Request::Volumes, cx, |this, r, _| {
+        self.request_latest("volumes", Request::Volumes, cx, |this, r, _| {
             if let Reply::Volumes(v) = r {
                 this.volumes = v;
             }
@@ -345,7 +366,7 @@ impl FreedomApp {
     /// Open `path` and show what tools can rebuild (the low-space
     /// notification's "Review" lands here).
     pub fn review(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.tab = Tab::Reclaim;
+        self.set_tab(Tab::Reclaim);
         if self.phase == Phase::Ready && self.root() == Some(path.as_path()) {
             self.open_node(path, cx);
         } else {
@@ -425,19 +446,23 @@ impl FreedomApp {
         self.loading.view = true;
         self.loading.lists = true;
         let p = cur.clone();
-        self.request(Request::View(cur.clone()), cx, move |this, r, cx| {
+        self.request_latest("view", Request::View(cur.clone()), cx, move |this, r, cx| {
             if this.cur != p {
                 return;
             }
             this.loading.view = false;
             match r {
-                Reply::View(v) => this.view = Some(v),
+                Reply::View(v) => {
+                    // The block under the pointer may be gone or smaller.
+                    this.hover = this.hover.take().and_then(|h| find_block(&v, &h).cloned());
+                    this.view = Some(v);
+                }
                 Reply::Missing => this.cur_missing(cx),
                 _ => {}
             }
         });
         let p = cur.clone();
-        self.request(Request::Info(cur.clone()), cx, move |this, r, _| {
+        self.request_latest("here", Request::Info(cur.clone()), cx, move |this, r, _| {
             if this.cur == p {
                 if let Reply::Info(i) = r {
                     this.here = Some(i);
@@ -445,15 +470,18 @@ impl FreedomApp {
             }
         });
         let p = cur.clone();
-        self.request(Request::Lists(cur), cx, move |this, r, _| {
+        self.request_latest("lists", Request::Lists(cur), cx, move |this, r, _| {
             if this.cur != p {
                 return;
             }
             this.loading.lists = false;
             if let Reply::Lists { rec, files } = r {
-                this.checked.retain(|c| rec.iter().any(|e| &e.path == c));
+                this.list_hover = this.list_hover.take().filter(|h| rec.iter().chain(&files).any(|e| e.path.starts_with(h)));
                 this.rec = rec;
                 this.files = files;
+                let mut checked = std::mem::take(&mut this.checked);
+                checked.retain(|c| this.entries().iter().any(|e| &e.path == c));
+                this.checked = checked;
             }
         });
         if let Some(s) = self.sel.clone() {
@@ -517,7 +545,7 @@ impl FreedomApp {
 
     fn load_selected(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.loading.info = true;
-        self.request(Request::Info(path.clone()), cx, move |this, r, _| {
+        self.request_latest("selected", Request::Info(path.clone()), cx, move |this, r, _| {
             if this.sel.as_ref() != Some(&path) {
                 return;
             }
@@ -552,6 +580,21 @@ impl FreedomApp {
     }
 
     // ---------- removal ----------
+
+    /// Switch lists. Checks do not carry over, so a removal never includes
+    /// rows that are not on screen.
+    fn set_tab(&mut self, tab: Tab) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.checked.clear();
+            self.confirm = None;
+        }
+    }
+
+    /// The rows of the list on screen.
+    fn entries(&self) -> &Vec<Entry> {
+        if self.tab == Tab::Reclaim { &self.rec } else { &self.files }
+    }
 
     fn size_of(&self, p: &Path) -> u64 {
         self.rec
@@ -660,6 +703,11 @@ impl FreedomApp {
     fn focus_chain(&self) -> Vec<PathBuf> {
         self.list_hover.as_ref().or(self.sel.as_ref()).map(|p| p.ancestors().map(Path::to_path_buf).collect()).unwrap_or_default()
     }
+}
+
+/// The block of `v` that shows the same thing as `h`.
+fn find_block<'a>(v: &'a ViewNode, h: &ViewNode) -> Option<&'a ViewNode> {
+    if v.path == h.path && v.other == h.other { Some(v) } else { v.children.iter().find_map(|c| find_block(c, h)) }
 }
 
 // ---------- shared pieces ----------
@@ -1426,37 +1474,35 @@ impl FreedomApp {
                     .child(div().min_w_0().text_ellipsis().overflow_hidden().child("reclaimable"))
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(bytes(rec_total)))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.tab = Tab::Reclaim;
+                        this.set_tab(Tab::Reclaim);
                         cx.notify();
                     })),
             )
             .child(div().w(px(1.)).h_full().bg(rule()))
             .child(tab_btn("tab-files", tab == Tab::Files).child("largest files").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.tab = Tab::Files;
+                this.set_tab(Tab::Files);
                 cx.notify();
             })));
 
-        let entries = if tab == Tab::Reclaim { &self.rec } else { &self.files };
-        let with_check = tab == Tab::Reclaim;
+        let entries = self.entries();
         let mut body = div().flex_1().min_h_0().flex().flex_col().when(self.loading.lists, |d| d.opacity(0.5));
 
         if entries.is_empty() {
             let msg = if self.loading.lists {
                 "loading…"
-            } else if with_check {
+            } else if tab == Tab::Reclaim {
                 "nothing here that a tool can rebuild. check largest files instead."
             } else {
                 "no files here."
             };
             body = body.child(div().p(px(12.)).text_color(dim()).child(msg));
         } else {
-            let all = with_check && entries.iter().all(|e| self.checked.contains(&e.path));
-            let noun = if with_check { "folders tools can rebuild" } else { "largest files" };
+            let all = entries.iter().all(|e| self.checked.contains(&e.path));
+            let noun = if tab == Tab::Reclaim { "folders" } else { "files" };
             let n_entries = entries.len();
             let lit_toggle = self.hovered.as_deref() == Some("group-toggle");
             let toggle = div()
                 .id("group-toggle")
-                .ml_auto()
                 .flex_none()
                 .px_1()
                 .cursor_pointer()
@@ -1469,18 +1515,42 @@ impl FreedomApp {
                     this.grouped = !this.grouped;
                     cx.notify();
                 }));
-            let mut head = div().flex_none().flex().gap(px(10.)).items_center().px(px(12.)).py(px(8.)).border_b_1().border_color(rule()).text_color(dim());
-            if with_check {
-                head = head.child(checkbox("chk-all", all).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    if this.rec.iter().all(|e| this.checked.contains(&e.path)) {
+            let head = div().flex_none().flex().gap(px(10.)).items_center().px(px(12.)).py(px(8.)).border_b_1().border_color(rule()).text_color(dim());
+            let head = head.child(checkbox("chk-all", all).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if this.job.is_none() {
+                    if this.entries().iter().all(|e| this.checked.contains(&e.path)) {
                         this.checked.clear();
                     } else {
-                        this.checked = this.rec.iter().map(|e| e.path.clone()).collect();
+                        this.checked = this.entries().iter().map(|e| e.path.clone()).collect();
                     }
-                    cx.notify();
-                })));
-            }
+                }
+                cx.notify();
+            })));
             self.flat = Rc::new(self.flatten_list());
+            // Folds every folder, or unfolds them when all are folded.
+            let folders = self.flat.iter().any(|r| matches!(r, FlatRow::Group { .. }));
+            let any_open = self.flat.iter().any(|r| matches!(r, FlatRow::Group { path, .. } if !self.collapsed.contains(path)));
+            let lit_fold = self.hovered.as_deref() == Some("fold-all");
+            let fold_all = folders.then(|| {
+                div()
+                    .id("fold-all")
+                    .flex_none()
+                    .px_1()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(rule())
+                    .when(lit_fold, |d| d.bg(ink()).text_color(ground()))
+                    .on_hover(self.hover_listener("fold-all".into(), cx))
+                    .child(if any_open { "collapse all" } else { "expand all" })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        // Unfold first, so nested folders are listed too.
+                        this.collapsed.clear();
+                        if any_open {
+                            this.collapsed = this.flatten_list().into_iter().filter_map(|r| if let FlatRow::Group { path, .. } = r { Some(path) } else { None }).collect();
+                        }
+                        cx.notify();
+                    }))
+            });
             let rows = self.flat.len();
             // Only the rows on screen are built and laid out.
             let list = uniform_list(
@@ -1494,9 +1564,9 @@ impl FreedomApp {
                         .filter_map(|i| flat.get(i))
                         .map(|row| match row {
                             FlatRow::Group { path, name, count, total, depth, paths } => {
-                                this.folder_header(path, name, *count, *total, *depth, paths, with_check, hover.as_ref(), cx).into_any_element()
+                                this.folder_header(path, name, *count, *total, *depth, paths, hover.as_ref(), cx).into_any_element()
                             }
-                            FlatRow::Item { entry, base, depth } => this.list_row(entry, base, *depth, with_check, busy, cx).into_any_element(),
+                            FlatRow::Item { entry, base, depth } => this.list_row(entry, base, *depth, busy, cx).into_any_element(),
                         })
                         .collect::<Vec<_>>()
                 }),
@@ -1504,7 +1574,7 @@ impl FreedomApp {
             .track_scroll(&self.list_scroll)
             .flex_1()
             .min_h_0();
-            body = body.child(head.child(format!("{n_entries} {noun}")).child(toggle)).child(list);
+            body = body.child(head.child(format!("{n_entries} {noun}")).child(div().flex_1()).children(fold_all).child(toggle)).child(list);
         }
 
         div()
@@ -1524,7 +1594,7 @@ impl FreedomApp {
     /// The side list as flat rows: nested folders (mirroring the map) or
     /// a plain list, depending on the toggle.
     fn flatten_list(&self) -> Vec<FlatRow> {
-        let entries = if self.tab == Tab::Reclaim { &self.rec } else { &self.files };
+        let entries = self.entries();
         if !self.grouped {
             return entries.iter().map(|e| FlatRow::Item { entry: e.clone(), base: self.cur.clone(), depth: 0 }).collect();
         }
@@ -1606,18 +1676,17 @@ impl FreedomApp {
         total: u64,
         depth: usize,
         paths: &Rc<Vec<PathBuf>>,
-        with_check: bool,
         hover: Option<&PathBuf>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let gp = path.to_path_buf();
         let open = !self.collapsed.contains(&gp);
         let lit = self.list_hover.as_ref() == Some(&gp) || self.sel.as_ref() == Some(&gp) || hover.is_some_and(|h| h.starts_with(&gp));
-        let all_on = with_check && paths.iter().all(|p| self.checked.contains(p));
+        let all_on = paths.iter().all(|p| self.checked.contains(p));
         let (fg, bg) = if lit { (ground(), ink()) } else { (ink(), ground()) };
         let key = gp.display().to_string();
         let (hv, rc, fold, sel_p, chk_paths) = (gp.clone(), gp.clone(), gp.clone(), gp.clone(), paths.clone());
-        let mut head = div()
+        let head = div()
             .id(SharedString::from(format!("grp-{key}")))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| this.open_menu(rc.clone(), e.position, cx)))
             .w_full()
@@ -1639,20 +1708,18 @@ impl FreedomApp {
                 }
                 cx.notify();
             }));
-        if with_check {
-            head = head.child(checkbox(format!("chk-grp-{key}"), all_on).when(lit, |x| x.border_color(ground())).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if this.job.is_none() {
-                    if chk_paths.iter().all(|p| this.checked.contains(p)) {
-                        for p in chk_paths.iter() {
-                            this.checked.remove(p);
-                        }
-                    } else {
-                        this.checked.extend(chk_paths.iter().cloned());
+        let head = head.child(checkbox(format!("chk-grp-{key}"), all_on).when(lit, |x| x.border_color(ground())).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if this.job.is_none() {
+                if chk_paths.iter().all(|p| this.checked.contains(p)) {
+                    for p in chk_paths.iter() {
+                        this.checked.remove(p);
                     }
+                } else {
+                    this.checked.extend(chk_paths.iter().cloned());
                 }
-                cx.notify();
-            })));
-        }
+            }
+            cx.notify();
+        })));
         let weight = if depth == 0 { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
         head.child(
             div()
@@ -1690,7 +1757,7 @@ impl FreedomApp {
         .child(div().flex_none().font_weight(weight).child(bytes(total)))
     }
 
-    fn list_row(&self, e: &Entry, base: &Path, depth: usize, with_check: bool, busy: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn list_row(&self, e: &Entry, base: &Path, depth: usize, busy: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = e.path.clone();
         let lit = self.sel.as_ref() == Some(&p) || self.list_hover.as_ref() == Some(&p) || self.hover.as_ref().is_some_and(|h| h.path == p);
         let shown = e.path.strip_prefix(base).map(|r| r.display().to_string()).unwrap_or_else(|_| e.path.display().to_string());
@@ -1701,7 +1768,7 @@ impl FreedomApp {
         let removing = busy && self.checked.contains(&p);
         let key = p.display().to_string();
         let (hv, rc, chk, sel_p) = (p.clone(), p.clone(), p.clone(), p.clone());
-        let mut row = div()
+        let row = div()
             .id(SharedString::from(format!("li-{key}")))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| this.open_menu(rc.clone(), e.position, cx)))
             .w_full()
@@ -1723,15 +1790,13 @@ impl FreedomApp {
                 }
                 cx.notify();
             }));
-        if with_check {
-            row = row.child(checkbox(format!("chk-{key}"), self.checked.contains(&p)).when(lit, |d| d.border_color(ground())).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if this.job.is_none() && !this.checked.remove(&chk) {
-                    this.checked.insert(chk.clone());
-                }
-                cx.notify();
-            })));
-        }
-        let sub = if with_check { model::kind_label(e.kind).to_string() } else { String::new() };
+        let row = row.child(checkbox(format!("chk-{key}"), self.checked.contains(&p)).when(lit, |d| d.border_color(ground())).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if this.job.is_none() && !this.checked.remove(&chk) {
+                this.checked.insert(chk.clone());
+            }
+            cx.notify();
+        })));
+        let sub = if self.tab == Tab::Reclaim { model::kind_label(e.kind).to_string() } else { String::new() };
         row.child(
             div()
                 .id(SharedString::from(format!("row-{key}")))
@@ -1795,15 +1860,12 @@ impl FreedomApp {
                 })));
         }
 
-        let mut foot = foot.children(self.notice.clone().map(|n| div().text_color(dim()).child(n)));
-        if self.tab != Tab::Reclaim {
-            return foot;
-        }
-        let checked_size: u64 = self.rec.iter().filter(|e| self.checked.contains(&e.path)).map(|e| e.size).sum();
+        let foot = foot.children(self.notice.clone().map(|n| div().text_color(dim()).child(n)));
+        let checked_size: u64 = self.entries().iter().filter(|e| self.checked.contains(&e.path)).map(|e| e.size).sum();
         let n = self.checked.len();
         if let Some(c) = self.confirm.clone().filter(|c| c.from_list) {
             return foot
-                .child(format!("delete {} folders ({}) permanently? this cannot be undone.", c.paths.len(), bytes(c.size)))
+                .child(format!("delete {} {} ({}) permanently? this cannot be undone.", c.paths.len(), if self.tab == Tab::Reclaim { "folders" } else { "files" }, bytes(c.size)))
                 .child(
                     div()
                         .flex()
@@ -1815,8 +1877,7 @@ impl FreedomApp {
                         }))),
                 );
         }
-        foot = foot
-            .child(div().flex().justify_between().text_color(dim()).child(format!("{n} selected")).child(div().text_color(ink()).font_weight(FontWeight::SEMIBOLD).child(bytes(checked_size))))
+        foot.child(div().flex().justify_between().text_color(dim()).child(format!("{n} selected")).child(div().text_color(ink()).font_weight(FontWeight::SEMIBOLD).child(bytes(checked_size))))
             .child(self.btn("l-trash", if n > 0 { format!("move {n} to trash") } else { "move to trash".into() }, true, n > 0, cx).w_full().py(px(8.)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 let paths: Vec<PathBuf> = this.checked.iter().cloned().collect();
                 this.start_removal(paths, RemoveMode::Trash, cx);
@@ -1827,8 +1888,7 @@ impl FreedomApp {
                     this.confirm = Some(Confirm { paths: this.checked.iter().cloned().collect(), size: checked_size, from_list: true });
                     cx.notify();
                 }
-            })));
-        foot
+            })))
     }
 
     // ---------- context menu ----------

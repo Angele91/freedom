@@ -3,7 +3,7 @@
 //! text, hatching (`│`) whose density follows size, and solid reversed
 //! blocks for what tools can rebuild.
 
-use crate::app::{App, Modal, Pane, Phase, Row, Tab, Tile};
+use crate::app::{App, Modal, Pane, Phase, Row, Tab, Target, Tile};
 use freedom::model::{self, ViewNode, bytes, count};
 use freedom::proto::RemoveMode;
 use freedom::treemap::{Rect as FRect, squarify};
@@ -11,10 +11,13 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
+use ratatui::text::Span;
 use std::path::{Path, PathBuf};
 
 const SIDE_W: u16 = 30;
 const LIST_W: u16 = 46;
+/// Narrower than this, the map shares the screen with one side pane only.
+const WIDE: u16 = SIDE_W + LIST_W + 42;
 
 fn plain() -> Style {
     Style::new()
@@ -29,27 +32,43 @@ fn inv() -> Style {
     Style::new().add_modifier(Modifier::REVERSED)
 }
 
+/// Terminal columns `s` takes: CJK and emoji take two per character.
+fn cols(s: &str) -> usize {
+    Span::raw(s).width()
+}
+
+/// The longest run of `chars` that fits in `w` columns.
+fn take_cols(chars: impl Iterator<Item = char>, w: usize) -> Vec<char> {
+    let mut left = w;
+    chars
+        .take_while(|c| {
+            let n = cols(c.encode_utf8(&mut [0; 4]));
+            let fits = n <= left;
+            left = left.saturating_sub(n);
+            fits
+        })
+        .collect()
+}
+
 /// Cut `s` to `w` columns, ending in `…` when cut.
 fn fit(s: &str, w: usize) -> String {
-    let n = s.chars().count();
-    if n <= w {
+    if cols(s) <= w {
         s.to_string()
     } else if w == 0 {
         String::new()
     } else {
-        s.chars().take(w - 1).chain(std::iter::once('…')).collect()
+        take_cols(s.chars(), w - 1).into_iter().chain(std::iter::once('…')).collect()
     }
 }
 
 /// Cut from the left, keeping the end of a path visible.
 fn fit_left(s: &str, w: usize) -> String {
-    let n = s.chars().count();
-    if n <= w {
+    if cols(s) <= w {
         s.to_string()
     } else if w == 0 {
         String::new()
     } else {
-        std::iter::once('…').chain(s.chars().skip(n - (w - 1))).collect()
+        std::iter::once('…').chain(take_cols(s.chars().rev(), w - 1).into_iter().rev()).collect()
     }
 }
 
@@ -61,7 +80,7 @@ fn put(buf: &mut Buffer, x: u16, y: u16, s: &str, w: u16, style: Style) {
 
 /// Left and right text on one line of `area`.
 fn line_lr(buf: &mut Buffer, area: Rect, y: u16, left: &str, ls: Style, right: &str, rs: Style) {
-    let rw = right.chars().count() as u16;
+    let rw = cols(&right) as u16;
     let lw = area.width.saturating_sub(rw + 1);
     put(buf, area.x, y, &fit(left, lw as usize), lw, ls);
     if rw <= area.width {
@@ -98,28 +117,42 @@ impl App {
         let status = Rect::new(0, 0, area.width, 1);
         let help = Rect::new(0, area.height - 1, area.width, 1);
         let body_h = area.height - 3;
-        let side = Rect::new(0, 2, SIDE_W, body_h - 1);
-        let right_w = if self.phase == Phase::Start { 0 } else { LIST_W };
-        let center = Rect::new(SIDE_W + 1, 2, area.width - SIDE_W - 1 - if right_w > 0 { right_w + 1 } else { 0 }, body_h - 1);
+        let wide = area.width >= WIDE;
+        let left_w = if wide || self.focus == Pane::Side || self.phase == Phase::Start { SIDE_W } else { 0 };
+        let right_w = if self.phase != Phase::Start && (wide || left_w == 0) { LIST_W.min(area.width - 21) } else { 0 };
+        let side = Rect::new(0, 2, left_w, body_h - 1);
+        let x0 = if left_w > 0 { left_w + 1 } else { 0 };
+        let center = Rect::new(x0, 2, area.width - x0 - if right_w > 0 { right_w + 1 } else { 0 }, body_h - 1);
         let right = Rect::new(area.width - right_w, 2, right_w, body_h - 1);
 
         self.draw_status(buf, status);
         hline(buf, 0, 1, area.width, "─", plain());
         hline(buf, 0, area.height - 2, area.width, "─", plain());
-        vline(buf, SIDE_W, 2, body_h - 1, plain());
+        if left_w > 0 {
+            vline(buf, left_w, 2, body_h - 1, plain());
+        }
         if right_w > 0 {
             vline(buf, area.width - right_w - 1, 2, body_h - 1, plain());
         }
-        self.draw_side(buf, side);
+        // A hidden pane takes no clicks.
+        self.side_rows.clear();
+        self.list_area = Rect::default();
+        if left_w > 0 {
+            self.draw_side(buf, side);
+        }
         match self.phase {
             Phase::Start => self.draw_welcome(buf, center),
             Phase::Scanning => {
                 self.draw_center(buf, center);
-                self.draw_finds(buf, right);
+                if right_w > 0 {
+                    self.draw_finds(buf, right);
+                }
             }
             Phase::Ready => {
                 self.draw_center(buf, center);
-                self.draw_list(buf, right);
+                if right_w > 0 {
+                    self.draw_list(buf, right);
+                }
             }
         }
         self.draw_help(buf, help);
@@ -173,7 +206,7 @@ impl App {
             }
             let w = (a.x + a.width).saturating_sub(x);
             put(buf, x, a.y, t, w, *st);
-            x += t.chars().count() as u16;
+            x += cols(&t) as u16;
             if x >= a.x + a.width {
                 break;
             }
@@ -183,7 +216,6 @@ impl App {
     // ---------- left: disks, folders, trash ----------
 
     fn draw_side(&mut self, buf: &mut Buffer, a: Rect) {
-        self.side_rows.clear();
         let focus = self.focus == Pane::Side;
         let active = self.active_root();
         let mut y = a.y;
@@ -197,10 +229,16 @@ impl App {
         }
         let trash_h: u16 = 3;
         let limit = a.y + a.height - trash_h - if self.access { 0 } else { 3 };
-        for i in 0..self.targets.len() {
+        // name, path, status line, usage bar for volumes, then a gap.
+        let lines_of = |t: &Target| if t.usage.is_some() { 4 } else { 3 };
+        // Skip rows from the top until the cursor's row fits.
+        let mut first = 0;
+        while first < self.side_cursor && y + self.targets[first..=self.side_cursor].iter().map(|t| lines_of(t) + 1).sum::<u16>() > limit + 1 {
+            first += 1;
+        }
+        for i in first..self.targets.len() {
             let t = &self.targets[i];
-            // name, path, status line, usage bar for volumes, then a gap.
-            let lines: u16 = if t.usage.is_some() { 4 } else { 3 };
+            let lines = lines_of(t);
             if y + lines > limit {
                 break;
             }
@@ -260,9 +298,6 @@ impl App {
             None => "pick a disk on the left (enter), or press / to type a folder.".into(),
         };
         put(buf, x, y + 5, &fit(&hint, w as usize), w, plain());
-        if let Some(n) = &self.notice {
-            put(buf, x, y + 7, &fit(n, w as usize), w, plain());
-        }
     }
 
     // ---------- middle: path bar, map, detail ----------
@@ -344,9 +379,6 @@ impl App {
             }
             return;
         }
-        if let Some(n) = &self.notice {
-            put(buf, a.x, a.y, &fit(n, a.width as usize), a.width, plain());
-        }
         line_lr(buf, a, a.y + 1, "▏▏▏ denser bars = larger   ███ solid = rebuilt by a tool", dim(), "? keys", dim());
     }
 
@@ -388,9 +420,9 @@ impl App {
         let t2 = " largest files ".to_string();
         let (s1, s2) = if self.tab == Tab::Reclaim { (inv(), dim()) } else { (dim(), inv()) };
         put(buf, a.x, a.y, &t1, a.width, s1);
-        put(buf, a.x + t1.chars().count() as u16 + 1, a.y, &t2, a.width.saturating_sub(t1.chars().count() as u16 + 1), s2);
+        put(buf, a.x + cols(&t1) as u16 + 1, a.y, &t2, a.width.saturating_sub(cols(&t1) as u16 + 1), s2);
         // Head.
-        let entries = if self.tab == Tab::Reclaim { self.rec.len() } else { self.files.len() };
+        let entries = self.entries().len();
         let noun = if self.tab == Tab::Reclaim { "folders tools can rebuild" } else { "largest files" };
         let head = if self.loading.lists { format!("{} loading", self.spinner()) } else { format!("{entries} {noun}") };
         line_lr(buf, Rect::new(x, a.y + 1, w, 1), a.y + 1, &head, dim(), if self.grouped { "by folder" } else { "flat" }, dim());
@@ -418,7 +450,6 @@ impl App {
             self.list_offset = self.list_cursor + 1 - h;
         }
         let hover_chain: Vec<PathBuf> = self.hover.as_ref().map(|h| h.ancestors().map(Path::to_path_buf).collect()).unwrap_or_default();
-        let with_check = self.tab == Tab::Reclaim;
         for (i, row) in self.rows.iter().enumerate().skip(self.list_offset).take(h) {
             let y = list.y + (i - self.list_offset) as u16;
             let cursor = focus && i == self.list_cursor;
@@ -430,11 +461,9 @@ impl App {
             match row {
                 Row::Group { path, name, count, total, depth, paths } => {
                     let open = !self.collapsed.contains(path);
-                    let all = with_check && paths.iter().all(|p| self.checked.contains(p));
+                    let all = paths.iter().all(|p| self.checked.contains(p));
                     let mut left = format!("{}{} ", "  ".repeat(*depth), if open { "▾" } else { "▸" });
-                    if with_check {
-                        left.push_str(if all { "[x] " } else { "[ ] " });
-                    }
+                    left.push_str(if all { "[x] " } else { "[ ] " });
                     left.push_str(&format!("{name}/ {count}"));
                     let s = if *depth == 0 { st.add_modifier(Modifier::BOLD) } else { st };
                     line_lr(buf, Rect::new(x, y, w, 1), y, &left, s, &bytes(*total), s);
@@ -442,41 +471,37 @@ impl App {
                 Row::Item { entry, base, depth } => {
                     let shown = entry.path.strip_prefix(base).map(|r| r.display().to_string()).unwrap_or_else(|_| entry.path.display().to_string());
                     let mut left = format!("{}  ", "  ".repeat(*depth));
-                    if with_check {
-                        left.push_str(if self.checked.contains(&entry.path) { "[x] " } else { "[ ] " });
-                    }
+                    left.push_str(if self.checked.contains(&entry.path) { "[x] " } else { "[ ] " });
                     let kind = if entry.kind > 0 { format!("  {}", model::kind_label(entry.kind)) } else { String::new() };
                     let size = bytes(entry.size);
-                    let room = (w as usize).saturating_sub(left.chars().count() + size.chars().count() + 1);
-                    let name_w = room.saturating_sub(kind.chars().count()).max(room.min(12));
+                    let room = (w as usize).saturating_sub(cols(&left) + cols(&size) + 1);
+                    let name_w = room.saturating_sub(cols(&kind)).max(room.min(12));
                     let name = fit_left(&shown, name_w);
-                    let kind_fit = fit(&kind, room.saturating_sub(name.chars().count()));
+                    let kind_fit = fit(&kind, room.saturating_sub(cols(&name)));
                     put(buf, x, y, &left, w, st);
-                    let nx = x + left.chars().count() as u16;
+                    let nx = x + cols(&left) as u16;
                     put(buf, nx, y, &name, w.saturating_sub(nx - x), st);
-                    let kx = nx + name.chars().count() as u16;
+                    let kx = nx + cols(&name) as u16;
                     put(buf, kx, y, &kind_fit, w.saturating_sub(kx - x), if lit { st } else { dim() });
-                    put(buf, x + w - size.chars().count() as u16, y, &size, size.chars().count() as u16, st);
+                    put(buf, x + w - cols(&size) as u16, y, &size, cols(&size) as u16, st);
                 }
             }
         }
         // Footer.
         let fy = a.y + a.height - foot_h;
         hline(buf, a.x, fy, a.width, "─", dim());
-        if with_check {
-            let n = self.checked.len();
-            let size: u64 = self.rec.iter().filter(|e| self.checked.contains(&e.path)).map(|e| e.size).sum();
-            line_lr(buf, Rect::new(x, fy + 1, w, 1), fy + 1, &format!("{n} selected"), dim(), &bytes(size), bold());
-            put(buf, x, fy + 2, &fit("space check · a all · x trash · D delete", w as usize), w, dim());
-        } else {
-            put(buf, x, fy + 1, &fit("f reclaimable · g flat/by folder", w as usize), w, dim());
-        }
-        if let Some(n) = self.notice.as_ref().filter(|_| self.sel.is_some()) {
-            put(buf, x, fy + 1, &fit(n, w as usize), w, dim());
-        }
+        let n = self.checked.len();
+        let size: u64 = self.entries().iter().filter(|e| self.checked.contains(&e.path)).map(|e| e.size).sum();
+        line_lr(buf, Rect::new(x, fy + 1, w, 1), fy + 1, &format!("{n} selected"), dim(), &bytes(size), bold());
+        put(buf, x, fy + 2, &fit("space check · a all · x trash · D delete", w as usize), w, dim());
     }
 
+    /// The keys of the focused pane, or the last notice until the next key.
     fn draw_help(&self, buf: &mut Buffer, a: Rect) {
+        if let Some(n) = &self.notice {
+            put(buf, a.x + 1, a.y, &fit(n, a.width as usize - 2), a.width - 2, bold());
+            return;
+        }
         let keys = match (self.phase, self.focus) {
             (Phase::Scanning, _) => "s stop · tab pane · q quit",
             (_, Pane::Side) => "↑↓ move · enter open · / type a folder · E empty trash · tab pane · ? keys · q quit",
@@ -615,7 +640,7 @@ fn draw_frame(buf: &mut Buffer, a: Rect, name: &str, size: &str, st: Style) {
         }
     }
     let inner = a.width.saturating_sub(4);
-    let size_w = size.chars().count() as u16;
+    let size_w = cols(&size) as u16;
     if !name.is_empty() {
         let title = fit(name, inner.saturating_sub(size_w + 2) as usize);
         put(buf, x0 + 1, y0, &format!(" {title} "), inner, st.add_modifier(Modifier::BOLD));
@@ -653,7 +678,7 @@ fn draw_modal(buf: &mut Buffer, area: Rect, m: &Modal, app: &App) {
             ("tab / shift-tab   next / previous pane".into(), plain()),
             ("enter             open disk, folder or group".into(), plain()),
             ("←↑↓→ / hjkl       move".into(), plain()),
-            ("esc / backspace   up one folder".into(), plain()),
+            ("esc / backspace   unselect, then up one folder".into(), plain()),
             ("[ ]  alt-← alt-→  back / forward".into(), plain()),
             ("x / delete        move to trash".into(), plain()),
             ("D / shift-delete  delete permanently (asks)".into(), plain()),
@@ -668,7 +693,7 @@ fn draw_modal(buf: &mut Buffer, area: Rect, m: &Modal, app: &App) {
             ("any key to close".into(), dim()),
         ],
     };
-    let w = (lines.iter().map(|(l, _)| l.chars().count()).max().unwrap_or(10) as u16 + 6).min(area.width - 4);
+    let w = (lines.iter().map(|(l, _)| cols(&l)).max().unwrap_or(10) as u16 + 6).min(area.width - 4);
     let h = (lines.len() as u16 + 4).min(area.height - 2);
     let r = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
     for y in r.y..r.y + r.height {

@@ -13,13 +13,15 @@ pub enum Msg {
     Tick,
     Reply(u64, Reply),
     Event(Event),
-    /// The engine process exited (it is restarted on the next request).
-    EngineDied,
+    /// The engine process with this id exited.
+    EngineDied(u32),
 }
 
 pub struct Conn {
     stdin: ChildStdin,
     child: Child,
+    /// Tells this engine from the ones it replaced.
+    pub id: u32,
     next: u64,
     tx: Sender<Msg>,
 }
@@ -31,6 +33,7 @@ impl Conn {
         let stdin = child.stdin.take().expect("engine stdin");
         let stdout = child.stdout.take().expect("engine stdout");
         let out = tx.clone();
+        let id = child.id();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
@@ -45,9 +48,9 @@ impl Conn {
                     return;
                 }
             }
-            let _ = out.send(Msg::EngineDied);
+            let _ = out.send(Msg::EngineDied(id));
         });
-        Ok(Self { stdin, child, next: 1, tx })
+        Ok(Self { stdin, child, id, next: 1, tx })
     }
 
     /// Send a request and return its id; the reply arrives as `Msg::Reply`.

@@ -7,12 +7,13 @@
 mod app;
 mod conn;
 mod draw;
+#[cfg(test)]
+mod tests;
 
 use app::App;
 use conn::{Conn, Msg};
 use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
 use ratatui::crossterm::execute;
-use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -25,7 +26,7 @@ fn main() -> std::io::Result<()> {
         freedom::engine::run();
         return Ok(());
     }
-    let target = std::env::args_os().nth(1).map(PathBuf::from);
+    let target = std::env::args_os().nth(1).map(|a| app::resolve(a.into()));
 
     let (tx, rx) = mpsc::channel::<Msg>();
     let conn = Conn::spawn(tx.clone())?;
@@ -53,6 +54,12 @@ fn main() -> std::io::Result<()> {
 
     let mut terminal = ratatui::init();
     execute!(std::io::stdout(), EnableMouseCapture)?;
+    // After a panic too, or the shell keeps printing mouse codes.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(std::io::stdout(), DisableMouseCapture);
+        hook(info);
+    }));
     let mut app = App::new(conn, tx);
     if let Some(t) = target {
         app.open_target(t, false);

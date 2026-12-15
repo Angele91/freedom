@@ -47,6 +47,7 @@ pub enum Modal {
 enum Pend {
     Hello,
     Trash,
+    Access,
     Volume,
     Volumes,
     View(PathBuf),
@@ -215,6 +216,9 @@ impl App {
     }
 
     fn call(&mut self, req: Request, pend: Pend) {
+        // Only the newest reply of each kind counts: the engine answers in any
+        // order, and an older one would show old data.
+        self.pending.retain(|_, p| std::mem::discriminant(p) != std::mem::discriminant(&pend));
         let id = self.conn.call(req);
         self.pending.insert(id, pend);
     }
@@ -252,7 +256,13 @@ impl App {
 
     pub fn handle(&mut self, msg: Msg) {
         match msg {
-            Msg::Tick => self.tick += 1,
+            Msg::Tick => {
+                self.tick += 1;
+                // Every few seconds, until Full Disk Access is granted.
+                if !self.access && self.tick % 33 == 0 {
+                    self.call(Request::Access, Pend::Access);
+                }
+            }
             Msg::Input(ev) => self.on_input(ev),
             Msg::Reply(id, r) => {
                 if let Some(p) = self.pending.remove(&id) {
@@ -260,12 +270,19 @@ impl App {
                 }
             }
             Msg::Event(ev) => self.on_event(ev),
-            Msg::EngineDied => {
+            // An engine that was already replaced also reports its end.
+            Msg::EngineDied(id) if id != self.conn.id => {}
+            Msg::EngineDied(_) => {
                 self.pending.clear();
                 self.job = None;
                 self.notice = Some("the engine restarted".into());
                 self.conn.restart();
-                let again = self.root().map(Path::to_path_buf).or_else(|| (self.phase == Phase::Scanning).then(|| self.scan_path.clone()));
+                // Ask again for what the old engine never answered.
+                if self.loading.boot {
+                    self.call(Request::Hello, Pend::Hello);
+                }
+                self.load_trash();
+                let again = self.opening.clone().or_else(|| self.root().map(Path::to_path_buf)).or_else(|| (self.phase == Phase::Scanning).then(|| self.scan_path.clone()));
                 if let Some(r) = again {
                     self.open_target(r, false);
                 }
@@ -289,6 +306,7 @@ impl App {
                     self.trash = t;
                 }
             }
+            (Pend::Access, Reply::Access(a)) => self.access = a,
             (Pend::Volume, Reply::Volume(v)) => self.volume = v,
             (Pend::Volumes, Reply::Volumes(v)) => self.volumes = v,
             (Pend::View(p), r) if p == self.cur => {
@@ -303,9 +321,11 @@ impl App {
             (Pend::Lists(p), r) if p == self.cur => {
                 self.loading.lists = false;
                 if let Reply::Lists { rec, files } = r {
-                    self.checked.retain(|c| rec.iter().any(|e| &e.path == c));
                     self.rec = rec;
                     self.files = files;
+                    let mut checked = std::mem::take(&mut self.checked);
+                    checked.retain(|c| self.entries().iter().any(|e| &e.path == c));
+                    self.checked = checked;
                 }
             }
             (Pend::Sel(p), r) if self.sel.as_ref() == Some(&p) => {
@@ -367,10 +387,15 @@ impl App {
             }
             Event::Refreshing(on) => self.refreshing = on,
             Event::Watching(on) => self.watching = on,
-            Event::TreeChanged { updated, items } => {
+            Event::TreeChanged { updated, size, items } => {
                 self.updated = Some(updated);
                 if let Some(s) = self.summary.as_mut() {
+                    s.size = size;
                     s.items = items;
+                    // The left pane shows the open root's size too.
+                    if let Some(i) = self.indexes.iter_mut().find(|i| i.root == s.root) {
+                        (i.saved_at, i.size, i.items) = (updated, size, items);
+                    }
                 }
                 if self.phase == Phase::Ready {
                     self.load_panel();
@@ -517,6 +542,11 @@ impl App {
 
     // ---------- removal ----------
 
+    /// The rows of the list on screen.
+    pub fn entries(&self) -> &Vec<Entry> {
+        if self.tab == Tab::Reclaim { &self.rec } else { &self.files }
+    }
+
     fn size_of(&self, p: &Path) -> u64 {
         self.rec
             .iter()
@@ -554,8 +584,12 @@ impl App {
     }
 
     /// The paths a removal key acts on: checked rows in the list, else the
-    /// current list row or the map selection.
+    /// current list row or the map selection. Nothing from the disks pane,
+    /// where the selection is not what the cursor points at.
     fn removal_targets(&self) -> Vec<PathBuf> {
+        if self.focus == Pane::Side || self.phase != Phase::Ready {
+            return Vec::new();
+        }
         if self.focus == Pane::List && !self.checked.is_empty() {
             return self.checked.iter().cloned().collect();
         }
@@ -595,6 +629,9 @@ impl App {
             self.quit = true;
             return;
         }
+        self.notice = None;
+        // The keyboard takes over from a pointer resting on the map.
+        self.hover = None;
         if let Some(m) = self.modal.take() {
             self.on_modal_key(m, k);
             return;
@@ -660,7 +697,7 @@ impl App {
             },
             Modal::OpenPath(mut s) => match k.code {
                 KeyCode::Enter => {
-                    let p = expand_home(s.trim(), self.home.as_deref());
+                    let p = resolve(expand_home(s.trim(), self.home.as_deref()));
                     if p.is_dir() {
                         self.open_target(p, false);
                     } else {
@@ -720,7 +757,10 @@ impl App {
                 }
             }
             KeyCode::Esc | KeyCode::Backspace => {
-                if self.sel.is_some() {
+                let around = self.tiles.iter().find(|t| Some(&t.node.path) == self.sel.as_ref()).and_then(|t| t.parent.clone());
+                if let Some(p) = around {
+                    self.select(p);
+                } else if self.sel.is_some() {
                     self.sel = None;
                     self.selected = None;
                 } else {
@@ -781,17 +821,20 @@ impl App {
             KeyCode::PageDown => self.list_cursor = (self.list_cursor + page).min(n.saturating_sub(1)),
             KeyCode::Home => self.list_cursor = 0,
             KeyCode::End => self.list_cursor = n.saturating_sub(1),
-            KeyCode::Char(' ') if self.tab == Tab::Reclaim => self.toggle_check(self.list_cursor),
-            KeyCode::Char('a') if self.tab == Tab::Reclaim => {
-                if self.rec.iter().all(|e| self.checked.contains(&e.path)) {
+            KeyCode::Char(' ') => self.toggle_check(self.list_cursor),
+            KeyCode::Char('a') if self.job.is_none() => {
+                if self.entries().iter().all(|e| self.checked.contains(&e.path)) {
                     self.checked.clear();
                 } else {
-                    self.checked = self.rec.iter().map(|e| e.path.clone()).collect();
+                    self.checked = self.entries().iter().map(|e| e.path.clone()).collect();
                 }
             }
             KeyCode::Char('g') => self.grouped = !self.grouped,
             KeyCode::Char('f') => {
                 self.tab = if self.tab == Tab::Reclaim { Tab::Files } else { Tab::Reclaim };
+                // Checks do not carry over, so a removal never includes rows
+                // that are not on screen.
+                self.checked.clear();
                 self.list_cursor = 0;
                 self.list_offset = 0;
             }
@@ -850,6 +893,7 @@ impl App {
                 if self.modal.is_some() {
                     return;
                 }
+                self.notice = None;
                 let double = self.last_click.is_some_and(|(t, lx, ly)| t.elapsed().as_millis() < 400 && lx == x && ly == y);
                 self.last_click = Some((Instant::now(), x, y));
                 if let Some(&(_, i)) = self.side_rows.iter().find(|(r, _)| inside(*r)) {
@@ -876,7 +920,7 @@ impl App {
                             Row::Group { depth, .. } | Row::Item { depth, .. } => *depth,
                         };
                         let box_x = self.list_area.x + 2 + depth as u16 * 2 + if matches!(self.rows[i], Row::Group { .. }) { 2 } else { 0 };
-                        if self.tab == Tab::Reclaim && x >= box_x && x < box_x + 3 {
+                        if x >= box_x && x < box_x + 3 {
                             self.toggle_check(i);
                         } else if double {
                             if let Some(Row::Group { path, .. }) = self.rows.get(i).cloned() {
@@ -932,7 +976,7 @@ impl App {
 
     /// The right pane as rows: nested by folder (mirroring the map) or flat.
     pub fn build_rows(&mut self) {
-        let entries = if self.tab == Tab::Reclaim { &self.rec } else { &self.files };
+        let entries = self.entries();
         let rows = if !self.grouped {
             entries.iter().map(|e| Row::Item { entry: e.clone(), base: self.cur.clone(), depth: 0 }).collect()
         } else {
@@ -1040,6 +1084,13 @@ fn expand_home(s: &str, home: Option<&Path>) -> PathBuf {
         (Some(rest), Some(h)) => h.join(rest.trim_start_matches('/')),
         _ => PathBuf::from(s),
     }
+}
+
+/// The full path of a folder the user typed, so its saved index does not
+/// depend on where the app was started.
+pub fn resolve(p: PathBuf) -> PathBuf {
+    let full = if cfg!(windows) { std::path::absolute(&p) } else { p.canonicalize() };
+    full.unwrap_or(p)
 }
 
 /// Show a path in the system file manager.

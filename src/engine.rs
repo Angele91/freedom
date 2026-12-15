@@ -8,7 +8,7 @@ use crate::index;
 use crate::model::{self, ViewNode};
 use crate::proto::*;
 use crate::remove::{self, Item, Mode};
-use crate::scan::{self, Live, Progress, Tree};
+use crate::scan::{self, Changes, Live, Progress, Tree};
 use crate::watch::Watch;
 use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant, SystemTime};
 
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+/// How often the tree on screen follows a running removal.
+const TREE_EVERY: Duration = Duration::from_millis(500);
 /// How long the file system must stay quiet before a watcher refresh.
 const SETTLE: Duration = Duration::from_secs(3);
 /// Minimum gap between watcher refreshes, so busy roots stay cheap.
@@ -34,6 +36,12 @@ struct Engine {
     scanning: AtomicBool,
     refreshing: AtomicBool,
     last_refresh: Mutex<Instant>,
+    /// The running refresh, so a removal can stop it.
+    refresh_progress: Mutex<Arc<Progress>>,
+    /// Changes to read as soon as nothing else runs.
+    queued: Mutex<Option<Changes>>,
+    /// Held while the index is written: one writer at a time.
+    saving: Mutex<()>,
     watch: Mutex<Option<Watch>>,
     job: Mutex<Option<Arc<remove::Job>>>,
 }
@@ -47,6 +55,9 @@ pub fn run() {
         scanning: AtomicBool::new(false),
         refreshing: AtomicBool::new(false),
         last_refresh: Mutex::new(Instant::now()),
+        refresh_progress: Mutex::new(Arc::new(Progress::default())),
+        queued: Mutex::new(None),
+        saving: Mutex::new(()),
         watch: Mutex::new(None),
         job: Mutex::new(None),
     });
@@ -78,6 +89,21 @@ impl Engine {
 
     fn event(&self, ev: Event) {
         self.send(0, &ev);
+    }
+
+    fn queue(&self, changes: Changes) {
+        let mut queued = self.queued.lock();
+        let q = queued.get_or_insert_default();
+        q.dirty.extend(changes.dirty);
+        q.rescan.extend(changes.rescan);
+        q.check_mtimes |= changes.check_mtimes;
+    }
+
+    fn save_index(&self) {
+        let _one = self.saving.lock();
+        if let Some(t) = self.tree.read().as_ref() {
+            let _ = index::save(t);
+        }
     }
 
     fn with_node<T>(&self, path: &Path, f: impl FnOnce(&Tree, u32) -> T) -> Option<T> {
@@ -136,6 +162,9 @@ fn open(e: &Arc<Engine>, path: PathBuf, rescan: bool) {
     // Stop a scan that is still running for the previous target.
     e.progress.lock().cancel.store(true, Relaxed);
     *e.watch.lock() = None;
+    *e.queued.lock() = None;
+    // The stopped scan returns without clearing this.
+    e.scanning.store(false, Relaxed);
 
     if !rescan {
         if let Some((tree, saved)) = index::load(&path) {
@@ -155,7 +184,7 @@ fn open(e: &Arc<Engine>, path: PathBuf, rescan: bool) {
             e.event(Event::Ready { summary, updated: saved.saved_at, indexes: index::list() });
             start_watch(e, &path);
             // Bring the saved index up to date: only changed folders are read.
-            refresh(e, generation, HashSet::new(), true);
+            refresh(e, generation, Changes { check_mtimes: true, ..Default::default() });
             return;
         }
     }
@@ -275,25 +304,43 @@ fn start_watch(e: &Arc<Engine>, root: &Path) {
     *e.watch.lock() = w;
 }
 
-/// Re-read what changed under the open root, then swap the tree in.
-fn refresh(e: &Arc<Engine>, generation: u64, dirty: HashSet<PathBuf>, check_mtimes: bool) {
+/// Re-read what changed under the open root, then swap the tree in. When a
+/// removal interrupts it, the changes are queued and read after the removal.
+fn refresh(e: &Arc<Engine>, generation: u64, changes: Changes) {
     if e.refreshing.swap(true, Relaxed) {
-        return;
+        return e.queue(changes);
     }
     *e.last_refresh.lock() = Instant::now();
     e.event(Event::Refreshing(true));
+    let progress = Arc::new(Progress::default());
+    *e.refresh_progress.lock() = progress.clone();
+    // A removal that starts after this check cancels `progress` itself.
+    if e.job.lock().is_some() {
+        progress.cancel.store(true, Relaxed);
+    }
     let fresh = {
         let guard = e.tree.read();
-        guard.as_ref().map(|old| scan::refresh(old, &dirty, check_mtimes, &Progress::default()))
+        guard.as_ref().filter(|_| !progress.cancel.load(Relaxed)).map(|old| scan::refresh(old, &changes, &progress))
     };
+    let mut swapped = false;
     if let Some(fresh) = fresh {
-        // A removal or a new target may have happened meanwhile.
-        if e.generation.load(Relaxed) == generation && e.job.lock().is_none() {
-            let _ = index::save(&fresh);
-            let items = fresh.nodes[0].items;
-            *e.tree.write() = Some(fresh);
-            e.event(Event::TreeChanged { updated: SystemTime::now(), items });
+        let (size, items) = (fresh.nodes[0].size, fresh.nodes[0].items);
+        {
+            // Checked under the lock: a removal edits the tree only after it
+            // has cancelled us, so a stale tree never brings items back.
+            let mut tree = e.tree.write();
+            if e.generation.load(Relaxed) == generation && !progress.cancel.load(Relaxed) {
+                *tree = Some(fresh);
+                swapped = true;
+            }
         }
+        if swapped {
+            e.event(Event::TreeChanged { updated: SystemTime::now(), size, items });
+            e.save_index();
+        }
+    }
+    if !swapped && progress.cancel.load(Relaxed) && e.generation.load(Relaxed) == generation {
+        e.queue(changes);
     }
     e.refreshing.store(false, Relaxed);
     e.event(Event::Refreshing(false));
@@ -305,13 +352,19 @@ fn watcher_loop(e: &Arc<Engine>) {
         if e.scanning.load(Relaxed) || e.refreshing.load(Relaxed) || e.job.lock().is_some() {
             continue;
         }
-        if e.last_refresh.lock().elapsed() < MIN_REFRESH_GAP {
+        // Queued changes (after a removal) do not wait for a quiet moment.
+        let queued = e.queued.lock().take();
+        if queued.is_none() && e.last_refresh.lock().elapsed() < MIN_REFRESH_GAP {
             continue;
         }
-        let dirty = e.watch.lock().as_ref().and_then(|w| w.take_settled(SETTLE));
-        if let Some(dirty) = dirty {
-            refresh(e, e.generation.load(Relaxed), dirty, false);
+        let quiet = if queued.is_some() { Duration::ZERO } else { SETTLE };
+        let seen = e.watch.lock().as_ref().and_then(|w| w.take_settled(quiet));
+        if queued.is_none() && seen.is_none() {
+            continue;
         }
+        let mut changes = queued.unwrap_or_default();
+        changes.dirty.extend(seen.unwrap_or_default());
+        refresh(e, e.generation.load(Relaxed), changes);
     }
 }
 
@@ -350,6 +403,7 @@ fn empty_trash(e: &Arc<Engine>) -> Reply {
                 failed: result.err().into_iter().collect(),
                 stopped: false,
             });
+            e.queue(Changes { dirty: crate::trashcan::dir().into_iter().collect(), ..Default::default() });
             Reply::Ok
         }
     }
@@ -379,14 +433,18 @@ fn remove_paths(e: &Arc<Engine>, paths: Vec<PathBuf>, mode: RemoveMode) -> Reply
     Reply::Ok
 }
 
-/// Run a removal on a background thread, streaming progress events, then
-/// drop what was removed from the tree.
+/// Run a removal on a background thread, streaming progress events and
+/// dropping items from the tree as they go, then read again what it touched.
 fn run_job(e: &Arc<Engine>, items: Vec<Item>, paths_by_index: Vec<PathBuf>, mode: RemoveMode, trash: bool) {
     let m = if mode == RemoveMode::Trash { Mode::Trash } else { Mode::Delete };
     let job = remove::start(items, m);
     *e.job.lock() = Some(job.clone());
+    // A running refresh holds the old tree: stop it, it runs again later.
+    e.refresh_progress.lock().cancel.store(true, Relaxed);
     let e = e.clone();
     std::thread::spawn(move || {
+        let mut dropped = 0;
+        let mut last = Instant::now();
         loop {
             let finished = job.finished.load(Relaxed);
             e.event(Event::Job(JobProgress {
@@ -399,26 +457,23 @@ fn run_job(e: &Arc<Engine>, items: Vec<Item>, paths_by_index: Vec<PathBuf>, mode
                 current: job.current.lock().clone(),
                 stopping: job.cancel.load(Relaxed),
             }));
+            if finished || last.elapsed() >= TREE_EVERY {
+                drop_removed(&e, &job, &paths_by_index, &mut dropped);
+                last = Instant::now();
+            }
             if finished {
                 break;
             }
             std::thread::sleep(PROGRESS_EVERY);
         }
-        let removed: Vec<PathBuf> = job.removed.lock().iter().map(|&i| paths_by_index[i as usize].clone()).collect();
-        let items = {
-            let mut guard = e.tree.write();
-            if let Some(t) = guard.as_mut() {
-                for p in &removed {
-                    if let Some(id) = model::find(t, p) {
-                        t.remove(id);
-                    }
-                }
-                let _ = index::save(t);
-                t.nodes[0].items
-            } else {
-                0
-            }
-        };
+        let removed: HashSet<u32> = job.removed.lock().iter().copied().collect();
+        // Trashed items now sit in the trash folder, which may be under the
+        // open root, and a failed delete may have emptied part of a folder.
+        e.queue(Changes {
+            dirty: paths_by_index.iter().filter_map(|p| p.parent()).map(Path::to_path_buf).chain(crate::trashcan::dir()).collect(),
+            rescan: paths_by_index.iter().enumerate().filter(|(i, _)| !removed.contains(&(*i as u32))).map(|(_, p)| p.clone()).collect(),
+            check_mtimes: false,
+        });
         *e.job.lock() = None;
         e.event(Event::JobDone {
             mode,
@@ -428,8 +483,29 @@ fn run_job(e: &Arc<Engine>, items: Vec<Item>, paths_by_index: Vec<PathBuf>, mode
             failed: job.failed.lock().clone(),
             stopped: job.cancel.load(Relaxed),
         });
-        e.event(Event::TreeChanged { updated: SystemTime::now(), items });
+        e.save_index();
     });
+}
+
+/// Drop what the job removed since the last call (`dropped` counts it) from
+/// the tree and tell the UI.
+fn drop_removed(e: &Engine, job: &remove::Job, paths: &[PathBuf], dropped: &mut usize) {
+    let new: Vec<u32> = job.removed.lock()[*dropped..].to_vec();
+    if new.is_empty() {
+        return;
+    }
+    *dropped += new.len();
+    let (size, items) = {
+        let mut guard = e.tree.write();
+        let Some(t) = guard.as_mut() else { return };
+        for i in new {
+            if let Some(id) = model::find(t, &paths[i as usize]) {
+                t.remove(id);
+            }
+        }
+        (t.nodes[0].size, t.nodes[0].items)
+    };
+    e.event(Event::TreeChanged { updated: SystemTime::now(), size, items });
 }
 
 // ---------- low-space report ----------
