@@ -40,19 +40,24 @@ pub fn usage() -> Option<(u64, u64)> {
     }
 }
 
+/// The folder that holds trashed items, where there is a single one.
+pub fn dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    return Some(PathBuf::from(std::env::var_os("HOME")?).join(".Trash"));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return Some(
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?
+            .join("Trash/files"),
+    );
+    #[cfg(windows)]
+    None
+}
+
 /// Paths to delete to empty the trash, when they can be listed directly.
 pub fn entries() -> Option<Vec<PathBuf>> {
-    #[cfg(target_os = "macos")]
-    let dir = PathBuf::from(std::env::var_os("HOME")?).join(".Trash");
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let dir = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?
-        .join("Trash/files");
-    #[cfg(windows)]
-    return None;
-    #[cfg(not(windows))]
-    Some(std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect())
+    Some(std::fs::read_dir(dir()?).ok()?.flatten().map(|e| e.path()).collect())
 }
 
 /// Empty the trash through the system when it cannot be listed directly.

@@ -1,7 +1,10 @@
 mod client;
+#[cfg(target_os = "macos")]
+mod launchd;
 mod monitor;
 mod theme;
-mod treemap;
+#[cfg(target_os = "macos")]
+mod tray;
 mod ui;
 
 use client::Client;
@@ -120,7 +123,14 @@ fn main() {
         })
         .detach();
         monitor::start(cx);
+        #[cfg(target_os = "macos")]
+        tray::start(cx);
+        let arg = std::env::args_os().nth(1);
+        #[cfg(target_os = "macos")]
+        if arg.as_ref().is_some_and(|a| a == launchd::BACKGROUND) {
+            return;
+        }
         // `freedom <path>` opens that folder right away.
-        show_main(std::env::args_os().nth(1).map(PathBuf::from), cx);
+        show_main(arg.map(PathBuf::from), cx);
     });
 }

@@ -114,7 +114,7 @@ pub enum Event {
     /// Background index refresh started / finished.
     Refreshing(bool),
     /// The tree changed (refresh or removal): re-query what is on screen.
-    TreeChanged { updated: SystemTime, items: u64 },
+    TreeChanged { updated: SystemTime, size: u64, items: u64 },
     Watching(bool),
     Job(JobProgress),
     JobDone { mode: RemoveMode, trash: bool, removed: usize, freed: u64, failed: Vec<String>, stopped: bool },

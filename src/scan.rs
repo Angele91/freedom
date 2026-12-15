@@ -157,17 +157,28 @@ pub fn scan(root: &Path, progress: &Progress) -> Tree {
     finish(root, temp)
 }
 
+/// What a refresh has to read from disk again.
+#[derive(Default)]
+pub struct Changes {
+    /// Folders whose own entries changed.
+    pub dirty: HashSet<PathBuf>,
+    /// Folders to scan again from top to bottom. Their parent must be dirty.
+    pub rescan: HashSet<PathBuf>,
+    /// Compare every folder's modification time with the saved one.
+    pub check_mtimes: bool,
+}
+
 /// Rebuild `old` reading from disk only what changed.
 ///
 /// A folder is read again when it is in `dirty` or, with `check_mtimes`,
 /// when its modification time differs from the saved one. Everything else is
 /// reused from `old`. Without `check_mtimes`, subtrees that contain no dirty
 /// path are reused without touching the disk at all (the watcher's case).
-pub fn refresh(old: &Tree, dirty: &HashSet<PathBuf>, check_mtimes: bool, progress: &Progress) -> Tree {
+pub fn refresh(old: &Tree, changes: &Changes, progress: &Progress) -> Tree {
     let root = old.root_path.clone();
     let ctx = make_ctx(&root, progress);
     let name = old.nodes[0].name.clone();
-    let temp = refresh_dir(old, 0, &root, name.clone(), &ctx, false, 0, dirty, check_mtimes).unwrap_or(Temp {
+    let temp = refresh_dir(old, 0, &root, name.clone(), &ctx, false, 0, changes).unwrap_or(Temp {
         name,
         size: 0,
         items: 0,
@@ -189,9 +200,10 @@ fn refresh_dir(
     ctx: &Ctx,
     in_artifact: bool,
     depth: u32,
-    dirty: &HashSet<PathBuf>,
-    check_mtimes: bool,
+    changes: &Changes,
 ) -> Option<Temp> {
+    let Changes { dirty, rescan, check_mtimes } = changes;
+    let check_mtimes = *check_mtimes;
     if ctx.progress.cancel.load(Relaxed) {
         return Some(to_temp(old, id));
     }
@@ -226,8 +238,8 @@ fn refresh_dir(
     let mut children: Vec<Temp> = subdirs
         .into_par_iter()
         .filter_map(|(p, n)| match old_dirs.get(&*n) {
-            Some(&oid) => refresh_dir(old, oid, &p, n, ctx, inside, depth + 1, dirty, check_mtimes),
-            None => Some(scan_dir(&p, n, ctx, inside, depth + 1)),
+            Some(&oid) if !rescan.contains(&p) => refresh_dir(old, oid, &p, n, ctx, inside, depth + 1, changes),
+            _ => Some(scan_dir(&p, n, ctx, inside, depth + 1)),
         })
         .collect();
     children.append(&mut files);

@@ -33,6 +33,15 @@ cargo run --release            # open the app
 cargo run --release -- ~/code  # open and scan a folder right away
 ```
 
+In a terminal, with the same layout (disks, treemap, nested list) and the same engine:
+
+```bash
+cargo run --release --bin freedom-tui            # pick a disk
+cargo run --release --bin freedom-tui -- ~/code  # open a folder right away
+```
+
+Keys in the terminal: `tab` switches pane, arrows (or `hjkl`) move, `enter` opens, `esc` goes up, `[` `]` back and forward, `space` checks a row, `x` moves to the trash, `D` deletes permanently (asks first), `g` toggles grouping, `f` switches between reclaimable and largest files, `/` types a folder, `E` empties the trash, `?` lists every key. The mouse works too: click, double-click, scroll. Under 118 columns the map shares the screen with one side pane; `tab` brings up the other.
+
 macOS app bundle:
 
 ```bash
@@ -40,6 +49,8 @@ scripts/bundle-macos.sh        # builds target/release/Freedom.app
 ```
 
 On macOS, grant **Full Disk Access** (System Settings › Privacy & Security) once, so the app can read folders other apps protect. The app shows a button that opens the right settings pane.
+
+The menu bar icon shows and hides the window. Right-click it and check **Start at login** to add Freedom to launchd (`~/Library/LaunchAgents/dev.freedom.app.plist`): from the next login it starts in the menu bar, without a window. Uncheck it to remove the file.
 
 ## Keys
 
@@ -54,7 +65,7 @@ On macOS, grant **Full Disk Access** (System Settings › Privacy & Security) on
 
 ## How it works
 
-The app runs as two processes. The window (`src/ui.rs`, GPUI) never does disk work: it sends requests and applies replies and events as they arrive, so it never blocks. The engine (`freedom --engine`, `src/engine.rs`) owns the scanned tree and does the scanning, indexing, watching and deleting. They talk over JSON lines on the engine's stdin and stdout (`src/proto.rs`). If the engine stops, the window starts a new one.
+The app runs as two processes. The window (`src/ui.rs`, GPUI) or the terminal UI (`src/bin/freedom-tui`, ratatui) never does disk work: it sends requests and applies replies and events as they arrive, so it never blocks. The engine (`freedom --engine`, `src/engine.rs`) owns the scanned tree and does the scanning, indexing, watching and deleting. They talk over JSON lines on the engine's stdin and stdout (`src/proto.rs`). If the engine stops, the window starts a new one.
 
 | file | role |
 | --- | --- |

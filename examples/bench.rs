@@ -1,7 +1,6 @@
 //! Usage: cargo run --release --example bench -- <path>
 //! Full scan, then save the index, load it, and refresh it incrementally.
 use freedom::{index, scan};
-use std::collections::HashSet;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 
@@ -41,7 +40,7 @@ fn main() {
 
     let p2 = scan::Progress::default();
     let t = Instant::now();
-    let fresh = scan::refresh(&loaded, &HashSet::new(), true, &p2);
+    let fresh = scan::refresh(&loaded, &scan::Changes { check_mtimes: true, ..Default::default() }, &p2);
     println!(
         "refresh:    {:.1} GB, {} files in {:.2?} ({} files re-read)",
         fresh.nodes[0].size as f64 / 1e9,
